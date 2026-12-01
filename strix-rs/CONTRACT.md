@@ -16,7 +16,7 @@
 |---|---|
 | Ядро агента (`strix/core`) | порт в `strix-agent` |
 | CLI (`strix/interface/cli`) | порт в `strix-cli` |
-| TUI-backend (`strix/interface/tui/backend`) | порт в `strix-tui`; Go-sidecar (`strix/interface/tui/cmd/strix-tui`) остаётся как есть |
+| TUI (`strix/interface/tui`) | нативная реализация в `strix-tui`; Go-sidecar и протокол v3 **не используются** |
 | Viewer (`strix/interface/viewer`) | **не портируется** — направление развития — полноценный TUI |
 | Отчёты (`strix/report`) | порт в `strix-report`; формат артефактов не меняется |
 | Инструменты (`strix/tools`) | порт в `strix-tools` |
@@ -399,23 +399,41 @@ uv run python scripts/export_golden_fixtures.py
 
 | Режим | Коды |
 |---|---|
-| headless-скан | `0` — чисто, `1` — фатальная ошибка, `2` — найдены уязвимости |
+| headless-скан | `0` — чисто, `1` — фатальная ошибка, `2` — находка на/выше `--fail-on` (по умолчанию `info`, любая) |
 | интерактивный | всегда `0` |
 | `strix doctor` | `0` — готов к скану, `1` — ошибка конфигурации или провайдер не готов |
 | cloud | `0` успех, `1` ошибка, `2` неверное использование, `4` нет прав/лимита, `5` требуется оплата, `130` прерывание |
 
 ---
 
-## 8. Протокол TUI
+`strix scan` — headless-команда фазы 9. Она пишет
+`strix_runs/<run-name>/` и заполняет `run.json`: `targets_info`,
+`scan_mode`, `scope_mode`, `diff_scope`, `instruction`, `scan_config`.
+`--fail-on` не меняет артефакты — только код возврата.
 
-Формат кадра: `{"version": 3, "type": ..., "request_id": ..., "payload": ...}`.
-Транспорт: POSIX `socketpair` + `STRIX_TUI_FD`; на Windows — loopback +
-`STRIX_TUI_ADDR`/`STRIX_TUI_TOKEN` (HMAC). Framing: `struct.Struct(">I")`.
-Возможности: `state-revisions`, `collection-deltas`,
-`structured-command-errors`, `agents-collection`. Ограничения коллекций:
-`events: 5000`, `vulnerabilities: 1000`.
+---
 
-Rust-реализация заменяет Python-backend; Go-sidecar не меняется.
+## 8. Нативный TUI
+
+TUI — часть Rust-бинарника, без Go-sidecar и без внешнего протокола.
+`strix tui` (и `strix scan --tui`) открывает полноэкранный htop-style интерфейс:
+
+- строка статуса: цель, режим, статус, время, ходы, токены/бюджет;
+- `AGENTS` — дерево с id, статусом и задачей;
+- `ACTIVITY` — лента turn/text/tool/result/compaction/steer (ring 2000);
+- `FINDINGS` — таблица находок с severity;
+- строка клавиш; `?` — help overlay.
+
+Клавиши: `q`/Ctrl-C — stop/quit, `p` — pause/resume, `s` — steering,
+`Tab`/Shift-Tab — фокус, `j/k`/стрелки — скролл, `g/G` — top/bottom,
+`?`/Esc — help. Мышь не поддерживается. `--ascii` и `NO_COLOR` отключают
+Unicode/цвета; минимальный размер 60×16.
+
+Управление агентом кооперативное: `AgentControl` проверяет команды на границах
+turn/tool; остановка возвращает `StopReason::Cancelled`. Потоковый запрос к
+провайдеру не прерывается, поэтому stop применяется после текущего запроса.
+Интерактивный режим возвращает `0`; non-TTY — ошибка до входа в alternate
+screen.
 
 ---
 
@@ -522,14 +540,31 @@ Rust-цикл не использует SDK `openai-agents`. Один ход:
 | Покрытие | `record_coverage`, `update_coverage`, `list_coverage` |
 | Threat model | `get_threat_model`, `save_threat_model`, `amend_threat_model` |
 
-Итого 21 базовый инструмент (22 с `exec_command`). Состояние (todo, заметки,
+| Отчёты | `create_vulnerability_report`, `create_dependency_report`, `update_vulnerability_report`, `delete_vulnerability_report`, `list_reports`, `get_report` |
+| Веб | `web_search`, `web_get_contents` |
+| MCP | `list_mcps`, `search_mcp_tools`, `get_mcp_tool_schema`, `describe_mcp`, `call_mcp` |
+| Proxy | `send_request`, `list_requests`, `view_request`, `repeat_request`, `list_sitemap`, `view_sitemap_entry`, `scope_rules` |
+| Граф | `view_agent_graph`, `send_message_to_agent`, `wait_for_agents`, `create_agent`, `stop_agent` |
+
+Итого 46 базовых инструментов (47 с `exec_command`); 43 из них входят в
+golden-фикстуру, плюс `finish_scan`, `wait_for_user` и локальный
+`send_request`. Состояние (todo, заметки,
 покрытие, threat model) изолировано на агента и не разделяется между
 экземплярами реестра. Схемы 19 профильных инструментов берутся из
 golden-фикстуры `tool-schemas.json` дословно; CI-тест сверяет каждого из них.
 Оставшиеся группы — отчёты о находках, HTTP/Caido, MCP и граф агентов —
 появляются с фазами 7–8 и графом.
 
-### 11.2 Навыки
+### 11.2 Локальный HTTP/proxy backend
+
+`send_request` выполняет HTTP-запрос и записывает обмен в capture-store;
+`list_requests`, `view_request`, `repeat_request`, `list_sitemap`,
+`view_sitemap_entry` и `scope_rules` работают поверх этого стора. Это
+локальная замена Caido для прогонов без внешнего прокси; схемы инструментов
+совпадают с Python-фикстурой. `repeat_request` применяет modifications
+(`method`, `url`, `headers`, `body`) и записывает новый обмен.
+
+### 11.3 Навыки
 
 `load_skill` читает markdown-паки из `STRIX_SKILLS_DIR` (по умолчанию
 автопоиск `strix/skills` вверх от текущего каталога), находит файл по имени
@@ -583,7 +618,28 @@ Caido, а команда запуска задаётся `STRIX_CAIDO_COMMAND`.
 
 ---
 
-## 13. Что порт **не** переносит
+## 13. MCP и веб-инструменты
+
+MCP-серверы задаются JSON-массивом в `STRIX_MCP_SERVERS` или файлом из
+`STRIX_MCP_CONFIG`:
+
+```json
+[{"name":"fs","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/tmp"],"env":{},"description":"files"}]
+```
+
+Клиент стартует сервер лениво при первом запросе каталога, выполняет
+`initialize`/`notifications/initialized`, затем `tools/list` (с курсорами) и
+`tools/call`; таймаут одного запроса — 20 с, процесс убивается при завершении
+сессии. Транспорт — stdio, JSON-RPC по одному сообщению на строку.
+
+Веб-инструменты локальные: `web_search` использует HTML-выдачу DuckDuckGo,
+`web_get_contents` делает прямой HTTP-запрос (до 10 URL, лимит тела 2 МБ,
+текст до 40 000 символов). Ключи Exa/Perplexity не нужны и не читаются;
+телеметрия не отправляется.
+
+---
+
+## 14. Что порт **не** переносит
 
 * LiteLLM целиком: `model_cost`, `token_counter`, `completion_cost`,
   `get_llm_provider`, `validate_environment`, `drop_params`, `modify_params`,

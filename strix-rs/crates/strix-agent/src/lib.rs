@@ -11,12 +11,15 @@
 
 pub mod budget;
 pub mod compaction;
+pub mod control;
+pub mod graph;
 pub mod prompt;
 pub mod runner;
 pub mod sessions;
 
 pub use budget::Budget;
 pub use compaction::{CompactionConfig, CompactionResult};
+pub use control::{AgentControl, ControlCommand, ControlHandle};
 pub use prompt::{system_prompt, DEFAULT_SYSTEM_PROMPT};
 pub use runner::{Agent, AgentConfig, AgentEvent, EventSink, RunOutcome, StopReason};
 pub use sessions::{SessionInfo, SessionStore};

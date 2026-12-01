@@ -111,9 +111,65 @@ impl ReportState {
         self.run_record.insert("scope_mode".to_owned(), json!(mode));
     }
 
+    /// Persist the scan configuration block.
+    pub fn set_scan_config(&mut self, config: Value) {
+        self.run_record.insert("scan_config".to_owned(), config);
+    }
+
+    /// Persist the user instruction.
+    pub fn set_instruction(&mut self, instruction: &str) {
+        self.run_record
+            .insert("instruction".to_owned(), json!(instruction));
+    }
+
+    /// Persist the diff-scope block.
+    pub fn set_diff_scope(&mut self, scope: Value) {
+        self.run_record.insert("diff_scope".to_owned(), scope);
+    }
+
+    /// Whether any finding is at or above `threshold`.
+    #[must_use]
+    pub fn findings_fail(&self, threshold: &str) -> bool {
+        let rank = |severity: &str| match severity.to_lowercase().as_str() {
+            "critical" => 0,
+            "high" => 1,
+            "medium" => 2,
+            "low" => 3,
+            "info" => 4,
+            _ => 5,
+        };
+        let threshold = rank(threshold);
+        self.findings.iter().any(|finding| {
+            finding
+                .get("severity")
+                .and_then(Value::as_str)
+                .map_or(true, |severity| rank(severity) <= threshold)
+        })
+    }
+
     /// Set the final scan result markdown.
     pub fn set_final_scan_result(&mut self, markdown: impl Into<String>) {
         self.final_scan_result = Some(markdown.into());
+    }
+
+    /// Persist the four `finish_scan` sections as the run's final result.
+    pub fn set_scan_results(&mut self, results: Value) {
+        let text = |key: &str| {
+            results
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned()
+        };
+        self.final_scan_result = Some(format!(
+            "# Executive Summary\n\n{}\n\n# Methodology\n\n{}\n\n# Technical Analysis\n\n{}\n\n# Recommendations\n\n{}",
+            text("executive_summary"),
+            text("methodology"),
+            text("technical_analysis"),
+            text("recommendations")
+        ));
+        self.run_record.insert("scan_results".to_owned(), results);
     }
 
     /// The run directory.
@@ -273,6 +329,24 @@ impl ReportState {
         usage["output_tokens"] = json!(output_tokens);
         usage["total_tokens"] = json!(input_tokens + output_tokens);
         usage["requests"] = json!(requests);
+        self.run_record.insert("llm_usage".to_owned(), usage);
+    }
+
+    /// Update the live progress fields used by incremental saves.
+    pub fn set_progress(
+        &mut self,
+        turns: u32,
+        input_tokens: u64,
+        output_tokens: u64,
+        status: &str,
+    ) {
+        self.run_record.insert("turns".to_owned(), json!(turns));
+        self.run_record.insert("status".to_owned(), json!(status));
+        let mut usage = empty_llm_usage();
+        usage["input_tokens"] = json!(input_tokens);
+        usage["output_tokens"] = json!(output_tokens);
+        usage["total_tokens"] = json!(input_tokens + output_tokens);
+        usage["requests"] = json!(turns);
         self.run_record.insert("llm_usage".to_owned(), usage);
     }
 

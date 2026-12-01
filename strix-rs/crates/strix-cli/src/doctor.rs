@@ -165,6 +165,40 @@ pub fn parse_env_file(content: &str) -> Vec<(String, String)> {
 /// # Errors
 ///
 /// Returns a readable error when the file cannot be read.
+/// Load `.env` from the current directory or its nearest ancestor.
+///
+/// Existing environment variables always win, so an explicit `export` is never
+/// shadowed by a checked-in file. Returns the path that was loaded, if any.
+///
+/// # Errors
+///
+/// Returns an error when a discovered file cannot be read.
+pub fn load_default_env() -> Result<Option<std::path::PathBuf>, String> {
+    let current = std::env::current_dir().map_err(|error| format!("cannot read cwd: {error}"))?;
+    let Some(path) = find_dotenv_from(&current) else {
+        return Ok(None);
+    };
+    load_env_file(&path)?;
+    Ok(Some(path))
+}
+
+fn find_dotenv_from(start: &Path) -> Option<std::path::PathBuf> {
+    let mut directory = Some(start);
+    while let Some(current) = directory {
+        let candidate = current.join(".env");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        directory = current.parent();
+    }
+    None
+}
+
+/// Load one dotenv file without overriding variables already in the process.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be read.
 pub fn load_env_file(path: &Path) -> Result<(), String> {
     let content = std::fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -181,6 +215,16 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn a_dotenv_is_found_from_a_nested_directory() {
+        let root = std::env::temp_dir().join(format!("strix-dotenv-{}", std::process::id()));
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("dirs");
+        std::fs::write(root.join(".env"), "STRIX_LLM=x\n").expect("env");
+        assert_eq!(find_dotenv_from(&nested), Some(root.join(".env")));
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn an_env_file_skips_comments_and_quotes_values() {

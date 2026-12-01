@@ -19,6 +19,7 @@ use strix_tools::{
 
 use crate::budget::Budget;
 use crate::compaction;
+use crate::control::{AgentControl, ControlCommand};
 use crate::prompt::system_prompt;
 use crate::sessions::SessionStore;
 
@@ -39,6 +40,8 @@ pub enum StopReason {
     ProviderError,
     /// The model produced neither text nor a tool call.
     EmptyResponse,
+    /// The operator stopped the run.
+    Cancelled,
 }
 
 impl StopReason {
@@ -53,6 +56,7 @@ impl StopReason {
             Self::BudgetExhausted => "budget_exhausted",
             Self::ProviderError => "provider_error",
             Self::EmptyResponse => "empty_response",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -161,6 +165,13 @@ pub enum AgentEvent {
         /// The model-facing content.
         content: String,
     },
+    /// Token usage after one model response.
+    Usage(Usage),
+    /// A steering message was accepted.
+    Steered {
+        /// The operator's message.
+        text: String,
+    },
     /// The conversation was compacted.
     Compacted {
         /// Messages before compaction.
@@ -205,6 +216,9 @@ pub struct Agent {
     budget: Budget,
     usage: Usage,
     session: Option<SessionHandle>,
+    agent_id: Option<String>,
+    agent_depth: u32,
+    control: Option<crate::control::AgentControl>,
 }
 
 impl Agent {
@@ -222,7 +236,33 @@ impl Agent {
             budget,
             usage: Usage::default(),
             session: None,
+            agent_id: None,
+            agent_depth: 0,
+            control: None,
         }
+    }
+
+    /// Extend a finite budget and let the caller resume the same conversation.
+    pub fn extend_budget(&mut self, additional: u64) {
+        self.budget.extend(additional);
+        if let Some(limit) = self.budget.limit() {
+            self.config.max_budget_tokens = Some(limit);
+        }
+    }
+
+    /// Attach a cooperative control channel.
+    #[must_use]
+    pub fn with_control(mut self, control: crate::control::AgentControl) -> Self {
+        self.control = Some(control);
+        self
+    }
+
+    /// Attach the agent to a graph node.
+    #[must_use]
+    pub fn with_agent_identity(mut self, id: impl Into<String>, depth: u32) -> Self {
+        self.agent_id = Some(id.into());
+        self.agent_depth = depth;
+        self
     }
 
     /// Use a custom registry.
@@ -280,6 +320,9 @@ impl Agent {
         let mut turns = 0_u32;
 
         loop {
+            if let Some(stop) = self.service_control(sink).await {
+                return self.outcome(stop, turns, None, None);
+            }
             if turns >= self.config.max_turns {
                 return self.outcome(StopReason::MaxTurns, turns, None, None);
             }
@@ -317,6 +360,7 @@ impl Agent {
             self.usage.prompt_tokens += response.usage.prompt_tokens;
             self.usage.completion_tokens += response.usage.completion_tokens;
             self.usage.total_tokens += response.usage.total_tokens;
+            sink(&AgentEvent::Usage(self.usage));
             turns += 1;
 
             let Some(choice) = response.first_choice() else {
@@ -363,8 +407,13 @@ impl Agent {
 
             let context = ToolContext {
                 interactive: self.config.interactive,
+                agent_id: self.agent_id.clone(),
+                agent_depth: self.agent_depth,
             };
             for call in &cleaned {
+                if let Some(stop) = self.service_control(sink).await {
+                    return self.outcome(stop, turns, None, None);
+                }
                 let response = self.invoke(call, &context, sink).await;
                 self.push_message(ChatMessage::tool_result(
                     &call.id,
@@ -403,6 +452,32 @@ impl Agent {
             }
         }
         self.messages.push(message);
+    }
+
+    /// Apply pending control commands and wait while paused.
+    async fn service_control(&mut self, sink: EventSink<'_>) -> Option<StopReason> {
+        loop {
+            let commands = self
+                .control
+                .as_mut()
+                .map(AgentControl::drain)
+                .unwrap_or_default();
+            for command in commands {
+                match command {
+                    ControlCommand::Stop => return Some(StopReason::Cancelled),
+                    ControlCommand::Steer(text) => {
+                        self.push_message(ChatMessage::user(text.clone()));
+                        sink(&AgentEvent::Steered { text });
+                    }
+                    ControlCommand::Pause | ControlCommand::Resume => {}
+                }
+            }
+            let paused = self.control.as_ref().is_some_and(AgentControl::is_paused);
+            if !paused {
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     /// Compact the conversation when it outgrows the context window.

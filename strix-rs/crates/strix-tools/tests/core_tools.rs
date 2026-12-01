@@ -121,7 +121,10 @@ async fn wait_for_user_is_only_available_interactively() {
         .execute(
             "wait_for_user",
             &json!({}),
-            &ToolContext { interactive: true },
+            &ToolContext {
+                interactive: true,
+                ..ToolContext::default()
+            },
         )
         .await;
     assert!(interactive.success);

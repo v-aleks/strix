@@ -16,8 +16,11 @@
 | `strix-tools` | реестр инструментов, JSON-схемы, приведение аргументов |
 | `strix-runtime` | песочница Docker, рабочая папка, управление Caido |
 | `strix-report` | находки, markdown/CSV/JSON, SARIF 2.1.0, покрытие (20/20 golden) |
-| `strix-tui` | backend протокола TUI версии 3 (Go-sidecar не меняется) |
-| `strix-cli` | точка входа CLI (`strix doctor`) |
+| `strix-integrations` | web-поиск/чтение и stdio MCP-клиент с dispatch-инструментами |
+| `strix-proxy` | локальный capture-store, `send_request`, list/view/repeat, sitemap, scope |
+| `strix-agent/graph` | граф агентов, coordinator-сообщения, inline child runner |
+| `strix-tui` | нативный htop-style TUI (ratatui/crossterm), без Go-sidecar |
+| `strix-cli` | точка входа CLI (`doctor`, `scan`, `tui`, `agent`) |
 | `strix-mock-llm` | mock `llama.cpp`/`vLLM` со сценариями отказа |
 | `strix-contracts` | контрактные тесты по golden-фикстурам |
 
@@ -61,12 +64,31 @@ cargo run -p strix-mock-llm -- --port 8000 --kind vllm --model qwen3-coder-30b
 ```
 
 Доступно 21 базовый инструмент (todo, заметки, покрытие, threat model,
-`load_skill`, `think`, `finish_scan`, `wait_for_user`), шесть report-инструментов
-и `exec_command` в песочнице. Схемы сверяются с golden-фикстурой Python.
+`load_skill`, `think`, `finish_scan`, `wait_for_user`), шесть report-инструментов,
+два web-инструмента, пять MCP-dispatch-инструментов, семь proxy/HTTP-инструментов
+и пять инструментов графа агентов; `exec_command` — в песочнице. Схемы
+сверяются с golden-фикстурой Python.
 Артефакты прогона пишутся в `strix_runs/<run-id>`; каталог можно задать
 `--run-dir`.
 
-Цикл агента против выбранного провайдера:
+MCP-серверы задаются `STRIX_MCP_SERVERS` (JSON-массив) или
+`STRIX_MCP_CONFIG`; веб-поиск и чтение работают без ключей.
+
+Headless-скан с полным набором артефактов и кодом возврата по находкам:
+
+```bash
+cargo run -p strix-cli -- scan --target https://lab.lemara.tech --scan-mode quick \
+    --run-name lab-check --fail-on high --non-interactive
+```
+
+Нативный htop-style TUI (без Go-sidecar):
+
+```bash
+cargo run -p strix-cli -- tui --target https://lab.lemara.tech --scan-mode quick
+# q — выйти, p — пауза, s — steering, Tab — панель, ? — помощь
+```
+
+Диалоговый цикл агента:
 
 ```bash
 cargo run -p strix-cli -- agent --target example.com --max-turns 3
@@ -77,6 +99,8 @@ cargo run -p strix-cli -- agent --target example.com --sandbox --caido   # Docke
 ```
 
 Полный список переменных окружения — [`.env.example`](.env.example):
-`cp .env.example .env` и заполнить нужное.
+`cp .env.example .env` и заполнить нужное. `.env` подхватывается автоматически
+из текущего каталога или ближайшего родителя; явный `--env-file PATH` имеет
+приоритет. Уже экспортированные переменные не перезаписываются.
 
 Подробности — [`PROVIDERS.md`](PROVIDERS.md).

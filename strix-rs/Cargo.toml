@@ -7,6 +7,8 @@ members = [
     "crates/strix-tools",
     "crates/strix-runtime",
     "crates/strix-report",
+    "crates/strix-integrations",
+    "crates/strix-proxy",
     "crates/strix-tui",
     "crates/strix-cli",
     "crates/strix-mock-llm",
@@ -49,6 +51,8 @@ strix-agent = { path = "crates/strix-agent" }
 strix-tools = { path = "crates/strix-tools" }
 strix-runtime = { path = "crates/strix-runtime" }
 strix-report = { path = "crates/strix-report" }
+strix-integrations = { path = "crates/strix-integrations" }
+strix-proxy = { path = "crates/strix-proxy" }
 strix-tui = { path = "crates/strix-tui" }
 
 serde = { version = "1", features = ["derive"] }
@@ -70,6 +74,9 @@ minijinja = "2"
 async-trait = "0.1"
 sha2 = "0.10"
 chrono = { version = "0.4", features = ["clock"] }
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+crossterm = "0.28"
+unicode-width = "0.2"
 
 [profile.release]
 opt-level = 3

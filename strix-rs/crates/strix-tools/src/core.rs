@@ -24,10 +24,14 @@ pub enum Terminal {
 }
 
 /// Context a tool may consult while running.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolContext {
     /// Whether a user is attached to the run.
     pub interactive: bool,
+    /// The agent that issued the call, when it belongs to a graph.
+    pub agent_id: Option<String>,
+    /// Graph depth of the caller (the root is 0).
+    pub agent_depth: u32,
 }
 
 /// The result of one tool call, before it enters history.
@@ -78,6 +82,11 @@ pub trait Tool: Send + Sync {
 
     /// Run the tool with already-coerced arguments.
     async fn invoke(&self, args: &Value, context: &ToolContext) -> ToolResponse;
+
+    /// A persistent snapshot of tool-owned state, when the tool has any.
+    fn state_snapshot(&self) -> Option<Value> {
+        None
+    }
 }
 
 /// The set of tools available to one agent.
@@ -108,6 +117,12 @@ impl ToolRegistry {
     pub fn with_limits(mut self, limits: OutputLimits) -> Self {
         self.limits = limits;
         self
+    }
+
+    /// Snapshot the first tool that owns persistent state.
+    #[must_use]
+    pub fn state_snapshot(&self) -> Option<Value> {
+        self.tools.iter().find_map(|tool| tool.state_snapshot())
     }
 
     /// Add a tool. A duplicate name replaces the earlier tool.
@@ -282,8 +297,11 @@ impl Tool for FinishScanTool {
             json!({
                 "success": true,
                 "scan_completed": true,
-                "message": "Scan completed (not persisted: the report layer is not ported yet)",
-                "warning": "Results could not be persisted - report state unavailable"
+                "message": "Scan completed",
+                "executive_summary": args.get("executive_summary").cloned().unwrap_or(Value::Null),
+                "methodology": args.get("methodology").cloned().unwrap_or(Value::Null),
+                "technical_analysis": args.get("technical_analysis").cloned().unwrap_or(Value::Null),
+                "recommendations": args.get("recommendations").cloned().unwrap_or(Value::Null)
             })
             .to_string(),
         )

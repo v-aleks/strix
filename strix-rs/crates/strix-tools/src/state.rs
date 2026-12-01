@@ -67,6 +67,33 @@ pub(crate) struct AgentToolsState {
 }
 
 impl AgentToolsState {
+    fn snapshot(&self) -> Value {
+        json!({
+            "todos": self.todos.values().map(|todo| json!({
+                "id": todo.id,
+                "title": todo.title,
+                "description": todo.description,
+                "priority": todo.priority,
+                "status": todo.status,
+            })).collect::<Vec<_>>(),
+            "notes": self.notes.values().map(|note| json!({
+                "id": note.id,
+                "title": note.title,
+                "content": note.content,
+                "category": note.category,
+                "tags": note.tags,
+            })).collect::<Vec<_>>(),
+            "coverage": self.coverage.iter().map(|entry| json!({
+                "id": entry.id,
+                "surface": entry.surface,
+                "risk_area": entry.risk_area,
+                "outcome": entry.outcome,
+                "evidence": entry.evidence,
+            })).collect::<Vec<_>>(),
+            "threat_models": self.threat_models,
+        })
+    }
+
     fn next_id(&mut self, prefix: &str) -> String {
         self.counter += 1;
         format!("{prefix}-{:06x}", self.counter)
@@ -122,6 +149,13 @@ pub(crate) fn stateful_tools() -> Vec<Arc<dyn Tool>> {
 impl Tool for StatefulTool {
     fn spec(&self) -> &ToolSpec {
         &self.spec
+    }
+
+    fn state_snapshot(&self) -> Option<Value> {
+        if self.spec.name != "create_todo" {
+            return None;
+        }
+        self.state.lock().ok().map(|state| state.snapshot())
     }
 
     async fn invoke(&self, args: &Value, _context: &ToolContext) -> ToolResponse {

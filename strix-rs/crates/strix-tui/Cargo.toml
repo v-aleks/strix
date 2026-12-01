@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Backend side of the TUI protocol (v3) spoken by the existing Go sidecar"
+description = "Native htop-style terminal UI for the Rust Strix engine"
 
 [dependencies]
 serde = { workspace = true }
@@ -14,6 +14,15 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 strix-agent = { workspace = true }
 strix-report = { workspace = true }
+strix-llm = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+chrono = { workspace = true }
+unicode-width = { workspace = true }
+
+[dev-dependencies]
+strix-mock-llm = { path = "../strix-mock-llm" }
+strix-config = { workspace = true }
 
 [lints]
 workspace = true

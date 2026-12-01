@@ -32,6 +32,13 @@ impl Budget {
         self.used
     }
 
+    /// Extend a finite limit by `additional` tokens.
+    pub fn extend(&mut self, additional: u64) {
+        if let Some(limit) = self.limit {
+            self.limit = Some(limit.saturating_add(additional));
+        }
+    }
+
     /// Account for one provider response.
     pub fn record(&mut self, usage: &Usage) {
         self.used += usage.billable_tokens();
@@ -64,6 +71,16 @@ mod tests {
         budget.record(&usage(1_000_000, 1_000_000));
         assert!(!budget.is_exhausted());
         assert_eq!(budget.used(), 2_000_000);
+    }
+
+    #[test]
+    fn a_limit_can_be_extended_after_exhaustion() {
+        let mut budget = Budget::new(Some(100));
+        budget.record(&usage(80, 30));
+        assert!(budget.is_exhausted());
+        budget.extend(50);
+        assert!(!budget.is_exhausted());
+        assert_eq!(budget.limit(), Some(150));
     }
 
     #[test]

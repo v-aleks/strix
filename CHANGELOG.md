@@ -170,6 +170,100 @@ Rust-порт Strix развивается параллельно с Python-ре
 - **Тесты**: 19 модульных тестов инструментов и 10 интеграционных, включая
   сверку всех реализованных схем с фикстурой.
 
+### Fixed — TUI worker завершался без `Finished` на `finish_scan`
+
+- Исход `Agent::run` теперь отправляется в TUI **до** остановки worker-runtime;
+  паника при shutdown runtime, гонка с IO-задачей или паника самого агента
+  перехватываются и превращаются в `TuiError` с текстом причины, а не в
+  `agent worker exited unexpectedly`.
+- Panic-hook восстанавливает терминал только для main-потока; паника worker
+  больше не ломает alternate screen.
+- Добавлен regression-тест: `finish_scan` в worker доставляет `Finished` с
+  `StopReason::ScanFinished`.
+- Длинные строки в AGENTS/ACTIVITY/FINDINGS/footer обрезаются по ширине
+  терминала с `…` (Unicode-width), а не уходят за край.
+- `finish_scan` теперь сохраняет четыре секции в `run.json.scan_results` и
+  `penetration_test_report.md`; при ошибке TUI пишет `tui_error.log`.
+- **Промежуточные артефакты пишутся по ходу скана**: TUI каждые 500 мс
+  обновляет `run.json` (`turns`, `llm_usage`, `status`) и `activity.log`;
+  headless-скан сохраняет прогресс на каждом turn/tool/usage.
+- Устранена гонка `try_recv`/`is_closed`: `Finished`, пришедший одновременно с
+  закрытием канала, больше не теряется (это и давало ложное
+  `agent worker exited unexpectedly` сразу после `finish_scan`).
+- TUI сохраняет `final_text` терминального инструмента, поэтому `finish_scan`
+  теперь доходит до `run.json.scan_results` и `penetration_test_report.md`.
+- `activity.log` создаётся вместе с каталогом прогона; `agent_state.json`
+  сохраняет todos/notes/coverage/threat models.
+
+### Fixed — `.env` загружается автоматически
+
+- `strix scan`/`tui`/`agent`/`doctor` ищут `.env` в текущем каталоге и вверх по
+  дереву, если не передан `--env-file`; существующие переменные окружения
+  сохраняют приоритет. Это устраняет ошибку `STRIX_LLM is required` при запуске
+  из `strix-rs/`, где лежит подготовленный `.env`.
+
+### Added — Rust-движок, фаза 10 (нативный TUI)
+
+- **`strix-tui`** — htop-style интерфейс на `ratatui`/`crossterm`: header,
+  дерево агентов, лента активности, таблица находок, help overlay.
+- **Управление** — `AgentControl` с pause/resume/steer/stop, события
+  `Usage`/`Steered` и остановка `Cancelled` на границах turn/tool.
+- **Терминал** — alternate screen, raw mode, RAII-восстановление и panic hook,
+  ASCII-режим, `NO_COLOR`, минимальный размер 60×16.
+- **CLI** — `strix tui` и `strix scan --tui`, общие `ScanOptions`; headless
+  `scan` не изменился.
+- **Без Go-sidecar и протокола v3** — контракт §8 переписан под нативный TUI.
+- **Тесты** — состояние, keymap, render (`TestBackend`) и agent control.
+
+### Added — Rust-движок, фаза 9 (headless CLI)
+
+- **`strix scan`** — `--target`/`--target-list`, `--instruction`/`--instruction-file`,
+  `--scan-mode` quick/standard/deep, `--scope-mode`/`--diff-base`,
+  `--run-name`, `--fail-on`, `--max-turns`, `--budget-tokens`, `--sandbox`,
+  `--workspace`, `--run-dir`, `--json`.
+- **Артефакты** — `strix_runs/<run-name>/` с `run.json`, `coverage.json`,
+  `findings.sarif`, `vulnerabilities.*`, `agent_graph.json`;
+  `run.json` содержит `targets_info`, `scan_config`, `diff_scope`,
+  `instruction`.
+- **Коды возврата** — `0` чисто, `1` ошибка, `2` находка на/выше
+  `--fail-on` (по умолчанию `info`).
+- **Проверено** — mock-прогон с finding: exit 2 и полный набор артефактов;
+  `text_only`: exit 0.
+
+### Added — Rust-движок, фазы 3 и 4 (инструменты, HTTP/proxy, граф агентов)
+
+- **Все 43 инструмента golden-фикстуры** реализованы: к прежним группам
+  добавились `list_requests`, `view_request`, `repeat_request`, `list_sitemap`,
+  `view_sitemap_entry`, `scope_rules`, `view_agent_graph`,
+  `send_message_to_agent`, `wait_for_agents`, `create_agent`, `stop_agent`.
+- **Локальный HTTP/proxy backend** — `send_request` записывает обмен в
+  capture-store; list/view/repeat/sitemap/scope читают его без Caido. Схемы
+  шести proxy-инструментов совпадают с фикстурой.
+- **Граф агентов** — узлы, родители, статусы, inbox, coordinator-формат
+  `[Message from ... | type=... | priority=...]`; дочерний агент получает
+  копию реестра, выполняется inline и пишет отчёт в граф. Артефакт
+  `agent_graph.json`.
+- **Бюджет** — `extend_budget` продлевает лимит и продолжает тот же диалог.
+- **Живая проверка** — GET и повтор `https://lab.lemara.tech/` через
+  `send_request`/`repeat_request` (200); CLI E2E с mock: root создаёт
+  `Recon Child`, ребёнок завершается, граф сохраняется.
+- **Тесты** — 3 модульных и 4 интеграционных теста графа, 2 модульных и 2
+  интеграционных теста proxy, тест продления бюджета.
+
+### Added — Rust-движок, фаза 8 (интеграции и MCP)
+
+- **MCP-клиент** — stdio JSON-RPC, `initialize`, ленивые сессии, `tools/list`
+  с пагинацией, `tools/call`, таймауты; конфигурация через
+  `STRIX_MCP_SERVERS` или `STRIX_MCP_CONFIG`.
+- **Пять dispatch-инструментов** — `list_mcps`, `search_mcp_tools`,
+  `get_mcp_tool_schema`, `describe_mcp`, `call_mcp`; схемы из golden-фикстуры.
+- **Веб-инструменты** — `web_search` (DuckDuckGo HTML) и `web_get_contents`
+  (прямой HTTP, до 10 URL, HTML→текст) без API-ключей.
+- **Живой тест** — `https://lab.lemara.tech/` прочитан напрямую (200, `IC LAB`)
+  и через агентный цикл локальной модели за 2 хода.
+- **Тесты** — mock MCP-сервер, каталог/поиск/схема/вызов, web-парсер и
+  игнорируемый живой web-тест. Телеметрия отсутствует by design.
+
 ### Added — Rust-движок, фаза 7 (артефакты и SARIF)
 
 - **`strix-report`** — порт артефактного слоя: находки с `vuln-NNNN`,
@@ -231,7 +325,7 @@ Rust-порт Strix развивается параллельно с Python-ре
   bind-mount и `.tool-output`, сеть контейнер→хост. CLI-прогон
   `strix agent --sandbox` записал артефакты на хост, подтвердил
   `http_proxy`/`HOST_GATEWAY` в контейнере и удалил его.
-- **`.env.example`** — 49 переменных окружения с секциями, значениями по
+- **`.env.example`** — 51 переменных окружения с секциями, значениями по
   умолчанию и комментариями; секретов не содержит.
 
 ### Changed

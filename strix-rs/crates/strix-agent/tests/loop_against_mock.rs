@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use strix_agent::{Agent, AgentConfig, AgentEvent, SessionStore, StopReason};
+use strix_agent::{Agent, AgentConfig, AgentControl, AgentEvent, SessionStore, StopReason};
 use strix_config::{ProviderKind, Settings};
 use strix_llm::types::ToolCallFunction;
 use strix_llm::{ChatMessage, Client, ToolCall};
@@ -356,4 +356,57 @@ async fn a_context_overflow_forces_compaction_and_a_retry() {
         .as_str()
         .unwrap_or_default()
         .starts_with("<conversation-checkpoint>"));
+}
+
+#[tokio::test]
+async fn a_paused_run_resumes_and_finishes() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let mut agent = agent(&base, "tool_then_text");
+    let (control, handle) = AgentControl::pair();
+    agent = agent.with_control(control);
+    handle.pause();
+    let resume = async move {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        handle.resume();
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let (outcome, ()) = tokio::join!(agent.run(ChatMessage::user("pause me"), &emit), resume);
+    assert_eq!(outcome.stop, StopReason::Completed);
+    assert_eq!(outcome.turns, 2);
+}
+
+#[tokio::test]
+async fn a_steering_message_enters_the_conversation() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let mut agent = agent(&base, "tool_then_text");
+    let (control, handle) = AgentControl::pair();
+    agent = agent.with_control(control);
+    handle.steer("also check /admin");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("plan the scan"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::Completed);
+    let messages = agent.messages();
+    assert!(messages.iter().any(|message| {
+        message.role == "user" && message.content.as_str() == Some("also check /admin")
+    }));
+    assert!(seen.lock().expect("events").iter().any(|event| matches!(
+        event,
+        AgentEvent::Steered { text } if text == "also check /admin"
+    )));
+}
+
+#[tokio::test]
+async fn a_stop_request_cancels_before_the_first_turn() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let mut agent = agent(&base, "tool_then_text");
+    let (control, handle) = AgentControl::pair();
+    agent = agent.with_control(control);
+    handle.stop();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("stop me"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::Cancelled);
+    assert_eq!(outcome.turns, 0);
 }

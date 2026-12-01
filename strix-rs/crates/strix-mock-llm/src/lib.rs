@@ -85,6 +85,7 @@ pub enum Scenario {
     ExecCommandThenText,
     /// First turn files a vulnerability report, the next answers with text.
     ReportThenText,
+    AgentThenText,
 }
 
 impl Scenario {
@@ -115,6 +116,7 @@ impl Scenario {
             "overflow_then_ok" => Some(Self::OverflowThenOk),
             "exec_command_then_text" => Some(Self::ExecCommandThenText),
             "report_then_text" => Some(Self::ReportThenText),
+            "agent_then_text" => Some(Self::AgentThenText),
             _ => None,
         }
     }
@@ -145,6 +147,7 @@ impl Scenario {
             Self::OverflowThenOk => "overflow_then_ok",
             Self::ExecCommandThenText => "exec_command_then_text",
             Self::ReportThenText => "report_then_text",
+            Self::AgentThenText => "agent_then_text",
         }
     }
 
@@ -174,6 +177,7 @@ impl Scenario {
             Self::OverflowThenOk,
             Self::ExecCommandThenText,
             Self::ReportThenText,
+            Self::AgentThenText,
         ]
     }
 }
@@ -512,9 +516,11 @@ async fn chat_completions(
         Scenario::ToolThenText if turn % 2 == 1 => Scenario::ToolCallOk,
         Scenario::ExecCommandThenText if turn % 2 == 1 => Scenario::ExecCommandThenText,
         Scenario::ReportThenText if turn % 2 == 1 => Scenario::ReportThenText,
-        Scenario::ToolThenText | Scenario::ExecCommandThenText | Scenario::ReportThenText => {
-            Scenario::TextOnly
-        }
+        Scenario::AgentThenText if turn == 1 => Scenario::AgentThenText,
+        Scenario::ToolThenText
+        | Scenario::ExecCommandThenText
+        | Scenario::ReportThenText
+        | Scenario::AgentThenText => Scenario::TextOnly,
         other => other,
     };
     let fail_count = body
@@ -687,6 +693,20 @@ fn tool_calls(scenario: Scenario) -> Vec<Value> {
             "function": {
                 "name": "finish_scan",
                 "arguments": "{\"executive_summary\": \"Mock summary.\", \"methodology\": \"Mock methodology.\", \"technical_analysis\": \"Mock analysis.\", \"recommendations\": \"Mock recommendations.\"}"
+            }
+        })],
+        Scenario::AgentThenText => vec![json!({
+            "index": 0,
+            "id": "call_agent",
+            "type": "function",
+            "function": {
+                "name": "create_agent",
+                "arguments": json!({
+                    "name": "Recon Child",
+                    "task": "Summarize the target.",
+                    "skills": null,
+                    "inherit_context": true
+                }).to_string()
             }
         })],
         Scenario::ReportThenText => {
