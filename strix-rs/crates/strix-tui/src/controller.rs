@@ -53,6 +53,8 @@ pub struct TuiOutcome {
     pub usage: strix_llm::Usage,
     /// Final terminal tool output, when the worker produced one.
     pub final_text: Option<String>,
+    /// Provider/agent error, when the worker reported one.
+    pub error: Option<String>,
 }
 
 /// Errors that prevent the TUI from running.
@@ -77,6 +79,7 @@ enum UiEvent {
 
 struct ActivityLog {
     file: Option<std::fs::File>,
+    written: usize,
 }
 
 impl ActivityLog {
@@ -95,15 +98,18 @@ impl ActivityLog {
                 .open(path)
                 .ok()
         });
-        Self { file }
+        Self { file, written: 0 }
     }
 
     fn write_latest(&mut self, state: &TuiState) {
+        use std::io::Write;
         let Some(file) = self.file.as_mut() else {
             return;
         };
-        if let Some(activity) = state.activities.back() {
-            use std::io::Write;
+        if state.activities.len() < self.written {
+            self.written = 0;
+        }
+        for activity in state.activities.iter().skip(self.written) {
             let _ = writeln!(
                 file,
                 "{} {} {}{}",
@@ -116,6 +122,7 @@ impl ActivityLog {
                         .to_owned())
             );
         }
+        self.written = state.activities.len();
     }
 }
 
@@ -356,6 +363,7 @@ fn event_loop(
                 turns: outcome.turns,
                 usage: outcome.usage,
                 final_text: outcome.final_text.clone(),
+                error: outcome.error.clone(),
             });
         }
         if let Some(started) = quit_at {
@@ -365,6 +373,7 @@ fn event_loop(
                     turns: state.turns,
                     usage: state.usage,
                     final_text: None,
+                    error: None,
                 });
             }
         }
@@ -382,6 +391,7 @@ fn event_loop(
                                 turns: state.turns,
                                 usage: state.usage,
                                 final_text: None,
+                                error: None,
                             });
                         }
                         quit_at = Some(Instant::now());

@@ -80,12 +80,16 @@ impl CompactionConfig {
     }
 
     /// The token budget that triggers compaction.
+    ///
+    /// A 10% safety margin covers tokenizer drift between the estimator and the
+    /// server; local chat templates and tool-call JSON tokenize tighter than
+    /// plain prose, so hitting the raw window is already too late.
     #[must_use]
     pub fn trigger_tokens(&self) -> u64 {
         let reserve = u64::from(self.buffer_tokens);
         let window = u64::from(self.context_tokens);
         let budget = window.saturating_sub(reserve);
-        budget.max(u64::from(self.keep_tokens))
+        (budget.saturating_mul(9) / 10).max(u64::from(self.keep_tokens))
     }
 
     /// Tokens reserved for the summary prompt itself.
@@ -153,8 +157,26 @@ pub fn serialize_messages(messages: &[ChatMessage]) -> String {
 /// Whether the conversation should be compacted.
 #[must_use]
 pub fn needs_compaction(messages: &[ChatMessage], config: &CompactionConfig) -> bool {
-    messages.len() >= MIN_MESSAGES
-        && estimate_tokens(&serialize_messages(messages)) > config.trigger_tokens()
+    messages.len() >= MIN_MESSAGES && conversation_tokens(messages) > config.trigger_tokens()
+}
+
+/// Estimate the request as sent, without the per-message truncation used only
+/// for the summary prompt. Under-counting here lets a request exceed the
+/// server context before compaction ever triggers.
+#[must_use]
+pub fn message_tokens(message: &ChatMessage) -> u64 {
+    let mut total = message.content.as_str().map_or(0, estimate_tokens);
+    for call in message.tool_calls.iter().flatten() {
+        total += estimate_tokens(call.name());
+        total += estimate_tokens(call.arguments());
+    }
+    total
+}
+
+/// Estimate every message as it will be sent.
+#[must_use]
+pub fn conversation_tokens(messages: &[ChatMessage]) -> u64 {
+    messages.iter().map(message_tokens).sum()
 }
 
 /// Pick the index where the kept-verbatim tail starts.
@@ -167,7 +189,7 @@ pub fn select_split(messages: &[ChatMessage], keep_tokens: u32) -> usize {
     let mut total = 0_u64;
     let mut split = messages.len();
     for (index, message) in messages.iter().enumerate().rev() {
-        total += estimate_tokens(&serialize_message(message));
+        total += message_tokens(message);
         if total > u64::from(keep_tokens) {
             break;
         }
@@ -385,7 +407,27 @@ mod tests {
     fn a_long_conversation_needs_compaction() {
         let messages = conversation();
         let config = CompactionConfig {
-            context_tokens: 200,
+            context_tokens: 100,
+            keep_tokens: 10,
+            buffer_tokens: 10,
+            summary_max_tokens: 10,
+        };
+        assert!(needs_compaction(&messages, &config));
+    }
+
+    #[test]
+    fn full_tool_output_counts_even_when_the_summary_view_truncates() {
+        let mut messages = vec![ChatMessage::system("system")];
+        for index in 0..8 {
+            messages.push(ChatMessage::user("u"));
+            messages.push(ChatMessage::tool_result(
+                &format!("call_{index}"),
+                "send_request",
+                "x".repeat(30_000),
+            ));
+        }
+        let config = CompactionConfig {
+            context_tokens: 100,
             keep_tokens: 10,
             buffer_tokens: 10,
             summary_max_tokens: 10,

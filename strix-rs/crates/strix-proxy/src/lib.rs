@@ -16,7 +16,7 @@ use serde_json::{json, Map, Value};
 use strix_tools::fixture::fixture_spec;
 use strix_tools::{Tool, ToolContext, ToolRegistry, ToolResponse, ToolSpec};
 
-const MAX_BODY_CHARS: usize = 200_000;
+const MAX_BODY_CHARS: usize = 20_000;
 const MAX_EXCHANGES: usize = 5_000;
 
 /// One captured HTTP exchange.
@@ -540,6 +540,7 @@ impl ProxyTool {
             "elapsed_ms": started.elapsed().as_millis(),
             "response_headers": response_headers,
             "response_body": truncate(&response_body),
+            "response_body_truncated": response_body.len() > MAX_BODY_CHARS,
         }))
     }
 }

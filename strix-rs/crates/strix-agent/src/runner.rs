@@ -318,6 +318,7 @@ impl Agent {
         let profile = self.settings.model_profile();
         let tools = self.registry.schemas();
         let mut turns = 0_u32;
+        let mut empty_retry = false;
 
         loop {
             if let Some(stop) = self.service_control(sink).await {
@@ -384,6 +385,18 @@ impl Agent {
                 self.push_message(assistant);
                 if final_text.as_deref().unwrap_or("").trim().is_empty() {
                     let finish = choice.finish_reason.clone();
+                    if !empty_retry {
+                        // Local models sometimes burn the whole completion on
+                        // reasoning or emit an empty body when the request is
+                        // at the context edge. Compact once and give the model
+                        // one chance to continue before declaring failure.
+                        empty_retry = true;
+                        self.compact_conversation(true, sink).await;
+                        self.push_message(ChatMessage::user(
+                            "Your previous response was empty. Continue the scan: either call a                              tool, or call finish_scan with the final report. Do not return an                              empty message.",
+                        ));
+                        continue;
+                    }
                     return self.outcome(
                         StopReason::EmptyResponse,
                         turns,

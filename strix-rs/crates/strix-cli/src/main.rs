@@ -813,7 +813,7 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
                 usage: outcome.usage,
                 budget_used: outcome.usage.total_tokens,
                 final_text: outcome.final_text,
-                error: None,
+                error: outcome.error,
             },
             Err(error) => {
                 if let Ok(mut state) = report_state.lock() {
@@ -865,6 +865,10 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
                 }
             }
         }
+        if !outcome.stop.is_clean() {
+            state.set_stopped(outcome.stop.as_str(), outcome.error.as_deref());
+        }
+        state.ensure_final_report(outcome.stop.as_str());
         if let Err(error) = state.save(outcome.stop.is_clean()) {
             eprintln!("warning: could not write report artifacts: {error}");
         }
@@ -944,6 +948,10 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
             }
             _ => ExitCode::SUCCESS,
         };
+    }
+
+    if args.tui {
+        return ExitCode::SUCCESS;
     }
 
     match outcome.stop {

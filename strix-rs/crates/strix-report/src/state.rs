@@ -152,6 +152,54 @@ impl ReportState {
         self.final_scan_result = Some(markdown.into());
     }
 
+    /// Record a non-successful stop in `run.json`.
+    pub fn set_stopped(&mut self, status: &str, error: Option<&str>) {
+        let end = now_iso();
+        self.end_time = Some(end.clone());
+        self.run_record.insert("end_time".to_owned(), json!(end));
+        self.run_record.insert("status".to_owned(), json!(status));
+        if let Some(error) = error {
+            self.run_record.insert("error".to_owned(), json!(error));
+        }
+    }
+
+    /// Ensure an executive markdown exists even when the model never called
+    /// `finish_scan` (for example after `empty_response` or a turn limit).
+    pub fn ensure_final_report(&mut self, status: &str) {
+        if self.final_scan_result.is_some() {
+            return;
+        }
+        let mut lines = vec![
+            "# Security Scan Summary".to_owned(),
+            String::new(),
+            format!("Scan stopped with status: `{status}`."),
+            String::new(),
+            format!("Findings filed: {}", self.findings.len()),
+            String::new(),
+            "## Findings".to_owned(),
+        ];
+        if self.findings.is_empty() {
+            lines.push("- none".to_owned());
+        } else {
+            for finding in &self.findings {
+                let id = finding.get("id").and_then(Value::as_str).unwrap_or("?");
+                let severity = finding
+                    .get("severity")
+                    .and_then(Value::as_str)
+                    .unwrap_or("info")
+                    .to_uppercase();
+                let title = finding.get("title").and_then(Value::as_str).unwrap_or("");
+                lines.push(format!("- {id} [{severity}] {title}"));
+            }
+        }
+        lines.push(String::new());
+        lines.push(
+            "The agent did not call `finish_scan`; this is a fallback summary of the filed findings."
+                .to_owned(),
+        );
+        self.final_scan_result = Some(lines.join("\n"));
+    }
+
     /// Persist the four `finish_scan` sections as the run's final result.
     pub fn set_scan_results(&mut self, results: Value) {
         let text = |key: &str| {
