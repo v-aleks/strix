@@ -57,6 +57,7 @@ async fn the_configured_provider_answers_and_reports_usage() {
         tools: None,
         parallel_tool_calls: false,
         stream: false,
+        max_tokens: None,
     };
 
     let response = client
@@ -128,6 +129,7 @@ async fn the_configured_provider_returns_a_structured_tool_call() {
         })]),
         parallel_tool_calls: false,
         stream: false,
+        max_tokens: None,
     };
 
     let response = client

@@ -77,6 +77,9 @@ pub enum Scenario {
     /// No tool call, no text, `finish_reason = "length"`: the context was spent
     /// before the model produced an answer.
     EmptyResponse,
+    /// The first request fails with a context-overflow `400`, later ones answer
+    /// with plain text: the agent must compact and retry.
+    OverflowThenOk,
 }
 
 impl Scenario {
@@ -104,6 +107,7 @@ impl Scenario {
             "finish_scan" => Some(Self::FinishScan),
             "unknown_tool" => Some(Self::UnknownTool),
             "empty_response" => Some(Self::EmptyResponse),
+            "overflow_then_ok" => Some(Self::OverflowThenOk),
             _ => None,
         }
     }
@@ -131,6 +135,7 @@ impl Scenario {
             Self::FinishScan => "finish_scan",
             Self::UnknownTool => "unknown_tool",
             Self::EmptyResponse => "empty_response",
+            Self::OverflowThenOk => "overflow_then_ok",
         }
     }
 
@@ -157,6 +162,7 @@ impl Scenario {
             Self::FinishScan,
             Self::UnknownTool,
             Self::EmptyResponse,
+            Self::OverflowThenOk,
         ]
     }
 }
@@ -543,6 +549,24 @@ async fn chat_completions(
             )
                 .into_response();
         }
+        Scenario::OverflowThenOk if state.state.should_fail(scenario, fail_count).await => {
+            let payload = match state.kind {
+                ServerKind::Vllm => json!({
+                    "object": "error",
+                    "message": "This model's maximum context length is 32768 tokens. However, you requested 40000 tokens.",
+                    "type": "BadRequestError",
+                    "code": 400,
+                }),
+                ServerKind::LlamaCpp | ServerKind::Unsloth => json!({
+                    "error": {
+                        "message": "the request exceeds the available context size (32768 tokens)",
+                        "type": "exceed_context_size_error",
+                        "code": 400,
+                    }
+                }),
+            };
+            return (axum::http::StatusCode::BAD_REQUEST, axum::Json(payload)).into_response();
+        }
         Scenario::TransientThenOk if state.state.should_fail(scenario, fail_count).await => {
             return (
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -584,7 +608,7 @@ async fn chat_completions(
 /// Tool calls the mock emits per scenario.
 fn tool_calls(scenario: Scenario) -> Vec<Value> {
     match scenario {
-        Scenario::EmptyResponse => Vec::new(),
+        Scenario::EmptyResponse | Scenario::OverflowThenOk => Vec::new(),
         Scenario::ToolCallEmptyId => vec![json!({
             "index": 0,
             "id": "",
@@ -651,7 +675,7 @@ fn tool_calls(scenario: Scenario) -> Vec<Value> {
 
 fn finish_reason(scenario: Scenario) -> &'static str {
     match scenario {
-        Scenario::TextOnly => "stop",
+        Scenario::TextOnly | Scenario::OverflowThenOk => "stop",
         Scenario::FinishLength | Scenario::EmptyResponse => "length",
         _ => "tool_calls",
     }
@@ -668,7 +692,7 @@ fn non_streaming_response(
     if !calls.is_empty() {
         message["tool_calls"] = Value::Array(calls);
     }
-    if scenario == Scenario::TextOnly {
+    if matches!(scenario, Scenario::TextOnly | Scenario::OverflowThenOk) {
         message["content"] = json!("No tool call needed; the answer is plain text.");
     }
     if scenario == Scenario::ReasoningThenToolCall && kind == ServerKind::Vllm {
@@ -747,7 +771,7 @@ fn stream_response(
             yield Ok(format!("data: {reasoning}\n\n"));
         }
 
-        if scenario == Scenario::TextOnly {
+        if matches!(scenario, Scenario::TextOnly | Scenario::OverflowThenOk) {
             let delta = json!({
                 "id": id,
                 "object": "chat.completion.chunk",

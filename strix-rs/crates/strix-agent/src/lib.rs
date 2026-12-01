@@ -10,12 +10,16 @@
 //! rather than replace it.
 
 pub mod budget;
+pub mod compaction;
 pub mod prompt;
 pub mod runner;
+pub mod sessions;
 
 pub use budget::Budget;
+pub use compaction::{CompactionConfig, CompactionResult};
 pub use prompt::{system_prompt, DEFAULT_SYSTEM_PROMPT};
 pub use runner::{Agent, AgentConfig, AgentEvent, EventSink, RunOutcome, StopReason};
+pub use sessions::{SessionInfo, SessionStore};
 
 /// The default turn limit, matching the Python engine.
 pub const MAX_TURNS_DEFAULT: u32 = 500;

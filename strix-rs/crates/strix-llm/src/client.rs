@@ -263,7 +263,7 @@ impl Client {
             &self.settings.extra_body,
             request.parallel_tool_calls,
         );
-        self.apply_tool_choice(&mut body);
+        self.apply_request_overrides(&mut body, request);
         let encoded = encode_body(&body);
         let call_id = uuid::Uuid::new_v4().to_string();
         let started = Instant::now();
@@ -349,7 +349,7 @@ impl Client {
             true,
             self.provider.needs_stream_usage_option(),
         );
-        self.apply_tool_choice(&mut body);
+        self.apply_request_overrides(&mut body, request);
         let encoded = encode_body(&body);
 
         let request = provider::decorate(
@@ -440,6 +440,14 @@ impl Client {
         Err(ClientError::Transport(last_error.unwrap_or_else(|| {
             "no health endpoint answered".to_owned()
         })))
+    }
+
+    /// Apply per-request fields that are not part of the shared settings.
+    fn apply_request_overrides(&self, body: &mut Value, request: &ChatRequest) {
+        if let Some(max_tokens) = request.max_tokens {
+            body["max_tokens"] = Value::from(max_tokens);
+        }
+        self.apply_tool_choice(body);
     }
 
     /// Force `tool_choice` when the operator asked for it.

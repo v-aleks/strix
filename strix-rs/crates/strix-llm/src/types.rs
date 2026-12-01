@@ -123,6 +123,11 @@ pub struct ChatRequest {
     /// Whether the response is streamed.
     #[serde(default)]
     pub stream: bool,
+    /// Optional cap on generated tokens for this call.
+    ///
+    /// Used by the compaction summary, which must never generate a full answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
 }
 
 impl ChatRequest {
@@ -135,6 +140,7 @@ impl ChatRequest {
             tools: None,
             parallel_tool_calls: false,
             stream: false,
+            max_tokens: None,
         }
     }
 }

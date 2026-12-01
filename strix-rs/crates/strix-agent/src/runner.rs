@@ -9,16 +9,18 @@
 use std::collections::HashSet;
 
 use serde_json::Value;
-use strix_config::Settings;
+use strix_config::{ModelProfile, Settings};
 use strix_llm::tool_calls::{describe_malformed_arguments, MALFORMED_ARGUMENTS_KEY};
-use strix_llm::{sanitize_calls, ChatMessage, ChatRequest, Client, ToolCall, Usage};
+use strix_llm::{sanitize_calls, ChatMessage, ChatRequest, Client, ClientError, ToolCall, Usage};
 use strix_tools::{
     coerce_arguments, is_query_tool, OutputLimits, Terminal, ToolContext, ToolRegistry,
     ToolResponse,
 };
 
 use crate::budget::Budget;
+use crate::compaction;
 use crate::prompt::system_prompt;
+use crate::sessions::SessionStore;
 
 /// Why the loop stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +79,8 @@ pub struct AgentConfig {
     pub interactive: bool,
     /// Result bounds applied to every tool output.
     pub output_limits: OutputLimits,
+    /// The context window the conversation must fit into.
+    pub context_tokens: u32,
 }
 
 impl AgentConfig {
@@ -94,6 +98,7 @@ impl AgentConfig {
                 max_bytes: usize::try_from(settings.context.tool_output_max_bytes)
                     .unwrap_or(usize::MAX),
             },
+            context_tokens: settings.context_window(),
         }
     }
 
@@ -124,6 +129,13 @@ impl AgentConfig {
         self.interactive = interactive;
         self
     }
+
+    /// Override the context window (normally taken from the server preflight).
+    #[must_use]
+    pub fn with_context_tokens(mut self, context_tokens: u32) -> Self {
+        self.context_tokens = context_tokens;
+        self
+    }
 }
 
 /// What the caller observes while the loop runs.
@@ -149,6 +161,13 @@ pub enum AgentEvent {
         /// The model-facing content.
         content: String,
     },
+    /// The conversation was compacted.
+    Compacted {
+        /// Messages before compaction.
+        before: usize,
+        /// Messages after compaction.
+        after: usize,
+    },
 }
 
 /// A sink for [`AgentEvent`].
@@ -171,6 +190,11 @@ pub struct RunOutcome {
     pub error: Option<String>,
 }
 
+struct SessionHandle {
+    store: SessionStore,
+    id: String,
+}
+
 /// One running agent with its conversation and budget.
 pub struct Agent {
     client: Client,
@@ -180,6 +204,7 @@ pub struct Agent {
     messages: Vec<ChatMessage>,
     budget: Budget,
     usage: Usage,
+    session: Option<SessionHandle>,
 }
 
 impl Agent {
@@ -196,6 +221,7 @@ impl Agent {
             messages: Vec::new(),
             budget,
             usage: Usage::default(),
+            session: None,
         }
     }
 
@@ -204,6 +230,29 @@ impl Agent {
     pub fn with_registry(mut self, registry: ToolRegistry) -> Self {
         self.registry = registry.with_limits(self.config.output_limits);
         self
+    }
+
+    /// Continue a previously stored conversation.
+    #[must_use]
+    pub fn with_messages(mut self, messages: Vec<ChatMessage>) -> Self {
+        self.messages = messages;
+        self
+    }
+
+    /// Persist the conversation to a session store.
+    #[must_use]
+    pub fn with_session(mut self, store: SessionStore, session_id: impl Into<String>) -> Self {
+        self.session = Some(SessionHandle {
+            store,
+            id: session_id.into(),
+        });
+        self
+    }
+
+    /// The session this agent writes to, when any.
+    #[must_use]
+    pub fn session_id(&self) -> Option<&str> {
+        self.session.as_ref().map(|session| session.id.as_str())
     }
 
     /// The conversation so far, including the system prompt.
@@ -221,10 +270,10 @@ impl Agent {
     /// Run until a stop condition. `input` is appended as a user message.
     pub async fn run(&mut self, input: ChatMessage, sink: EventSink<'_>) -> RunOutcome {
         if self.messages.is_empty() {
-            self.messages
-                .push(ChatMessage::system(self.config.system_prompt.clone()));
+            let system = ChatMessage::system(self.config.system_prompt.clone());
+            self.push_message(system);
         }
-        self.messages.push(input);
+        self.push_message(input);
 
         let profile = self.settings.model_profile();
         let tools = self.registry.schemas();
@@ -239,14 +288,21 @@ impl Agent {
             }
 
             sink(&AgentEvent::TurnStarted(turns));
-            let request = ChatRequest {
-                model: self.settings.provider.model.clone(),
-                messages: self.messages.clone(),
-                tools: Some(tools.clone()),
-                parallel_tool_calls: profile.supports_parallel_tool_calls,
-                stream: false,
-            };
-            let response = match self.client.chat_completions_streamed(&request).await {
+            if self.settings.context.auto_compact {
+                self.compact_conversation(false, sink).await;
+            }
+
+            let request = self.build_request(&tools, &profile);
+            let mut response = self.client.chat_completions_streamed(&request).await;
+            // A provider that types the overflow gets one forced compaction and
+            // one retry; otherwise the turn fails as before.
+            if matches!(&response, Err(ClientError::ContextOverflow { .. }))
+                && self.compact_conversation(true, sink).await
+            {
+                let retry = self.build_request(&tools, &profile);
+                response = self.client.chat_completions_streamed(&retry).await;
+            }
+            let response = match response {
                 Ok(response) => response,
                 Err(error) => {
                     return self.outcome(
@@ -281,7 +337,7 @@ impl Agent {
             let calls = response.tool_calls().to_vec();
             if calls.is_empty() {
                 let final_text = assistant.content.as_str().map(str::to_owned);
-                self.messages.push(assistant);
+                self.push_message(assistant);
                 if final_text.as_deref().unwrap_or("").trim().is_empty() {
                     let finish = choice.finish_reason.clone();
                     return self.outcome(
@@ -303,14 +359,14 @@ impl Agent {
                 profile.max_tool_calls_per_turn,
             );
             assistant.tool_calls = Some(cleaned.clone());
-            self.messages.push(assistant);
+            self.push_message(assistant);
 
             let context = ToolContext {
                 interactive: self.config.interactive,
             };
             for call in &cleaned {
                 let response = self.invoke(call, &context, sink).await;
-                self.messages.push(ChatMessage::tool_result(
+                self.push_message(ChatMessage::tool_result(
                     &call.id,
                     call.name(),
                     &response.content,
@@ -324,6 +380,82 @@ impl Agent {
                 }
             }
         }
+    }
+
+    fn build_request(&self, tools: &[Value], profile: &ModelProfile) -> ChatRequest {
+        ChatRequest {
+            model: self.settings.provider.model.clone(),
+            messages: self.messages.clone(),
+            tools: Some(tools.to_vec()),
+            parallel_tool_calls: profile.supports_parallel_tool_calls,
+            stream: false,
+            max_tokens: None,
+        }
+    }
+
+    fn push_message(&mut self, message: ChatMessage) {
+        if let Some(session) = self.session.as_mut() {
+            if let Err(error) = session
+                .store
+                .append(&session.id, std::slice::from_ref(&message))
+            {
+                tracing::warn!("cannot persist a session message: {error}");
+            }
+        }
+        self.messages.push(message);
+    }
+
+    /// Compact the conversation when it outgrows the context window.
+    async fn compact_conversation(&mut self, force: bool, sink: EventSink<'_>) -> bool {
+        let config = self.config.compaction(&self.settings);
+        let system = self
+            .messages
+            .first()
+            .filter(|message| message.role == "system")
+            .cloned();
+        let conversation: Vec<ChatMessage> = if system.is_some() {
+            self.messages[1..].to_vec()
+        } else {
+            self.messages.clone()
+        };
+        if !force && !compaction::needs_compaction(&conversation, &config) {
+            return false;
+        }
+        let Some(result) = compaction::compact(
+            &self.client,
+            &self.settings.provider.model,
+            &conversation,
+            &config,
+        )
+        .await
+        else {
+            return false;
+        };
+
+        let mut rebuilt = Vec::new();
+        if let Some(system) = system {
+            rebuilt.push(system);
+        }
+        rebuilt.extend(result.conversation);
+        self.messages = rebuilt;
+        if let Some(session) = self.session.as_mut() {
+            if let Err(error) = session.store.replace(&session.id, &self.messages) {
+                tracing::warn!("cannot persist the compacted session: {error}");
+            }
+            if let Err(error) = session.store.record_compaction(
+                &session.id,
+                result.before,
+                result.after,
+                &result.summary,
+            ) {
+                tracing::warn!("cannot record the compaction: {error}");
+            }
+        }
+        sink(&AgentEvent::Compacted {
+            before: result.before,
+            after: result.after,
+        });
+        true
     }
 
     /// Execute one tool call, turning every failure into a model-visible result.

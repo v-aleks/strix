@@ -10,9 +10,10 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use strix_agent::{Agent, AgentConfig, AgentEvent, StopReason};
+use strix_agent::{Agent, AgentConfig, AgentEvent, SessionStore, StopReason};
 use strix_config::{ProviderKind, Settings};
-use strix_llm::{ChatMessage, Client};
+use strix_llm::types::ToolCallFunction;
+use strix_llm::{ChatMessage, Client, ToolCall};
 use strix_mock_llm::serve_ephemeral;
 
 fn settings(base: &str, extra_body: Value) -> Settings {
@@ -226,4 +227,133 @@ async fn an_empty_answer_is_not_reported_as_completion() {
     let outcome = agent.run(ChatMessage::user("hello"), &emit).await;
     assert_eq!(outcome.stop, StopReason::EmptyResponse);
     assert!(outcome.error.is_some());
+}
+
+fn long_conversation() -> Vec<ChatMessage> {
+    let mut messages = vec![ChatMessage::system("you are strix")];
+    for index in 0..16 {
+        let id = format!("call_hist_{index}");
+        messages.push(ChatMessage::user(format!(
+            "step {index}: {}",
+            "investigate the target ".repeat(20)
+        )));
+        messages.push(ChatMessage {
+            role: "assistant".to_owned(),
+            content: Value::String(String::new()),
+            tool_calls: Some(vec![ToolCall {
+                id: id.clone(),
+                function: ToolCallFunction {
+                    name: "think".to_owned(),
+                    arguments: "{\"thought\":\"plan\"}".to_owned(),
+                },
+            }]),
+            tool_call_id: None,
+            name: None,
+        });
+        messages.push(ChatMessage::tool_result(
+            &id,
+            "think",
+            format!("{{\"note\":\"{}\"}}", "observed ".repeat(20)),
+        ));
+    }
+    messages
+}
+
+#[tokio::test]
+async fn a_session_persists_the_conversation() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let path = std::env::temp_dir().join(format!("strix-agent-session-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let store = SessionStore::open(&path).expect("a store");
+    let session_id = store.create_session("mock-model").expect("a session");
+
+    let settings = settings(&base, json!({"mock_scenario": "tool_then_text"}));
+    let client = Client::new(settings.provider.clone()).unwrap();
+    let config = AgentConfig::from_settings(&settings).with_max_turns(3);
+    let mut agent = Agent::new(client, settings, config).with_session(store, session_id.clone());
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("persist this"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::Completed);
+    drop(agent);
+
+    let store = SessionStore::open(&path).expect("reopen");
+    let loaded = store.load(&session_id).expect("load");
+    assert_eq!(loaded[0].role, "system");
+    assert!(loaded.iter().any(|message| message.role == "tool"));
+    let sessions = store.list_sessions().expect("list");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].messages, loaded.len());
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn an_oversized_conversation_is_compacted_before_the_call() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let mut settings = settings(&base, json!({"mock_scenario": "text_only"}));
+    settings.context.keep_tokens = 80;
+    settings.context.compact_buffer_tokens = 100;
+    settings.context.auto_compact = true;
+    settings.provider.profile_override = Some(json!({
+        "family": "test",
+        "max_output_tokens": 32
+    }));
+
+    let client = Client::new(settings.provider.clone()).unwrap();
+    let config = AgentConfig::from_settings(&settings)
+        .with_max_turns(1)
+        .with_context_tokens(1_500);
+    let mut agent = Agent::new(client, settings, config).with_messages(long_conversation());
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("continue"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::Completed);
+
+    let events = seen.lock().expect("events").clone();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Compacted { .. })),
+        "compaction must fire: {events:?}"
+    );
+    assert_eq!(agent.messages()[0].role, "system");
+    let checkpoint = agent.messages()[1].content.as_str().unwrap_or_default();
+    assert!(checkpoint.starts_with("<conversation-checkpoint>"));
+    assert!(checkpoint.len() > 20);
+}
+
+#[tokio::test]
+async fn a_context_overflow_forces_compaction_and_a_retry() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let mut settings = settings(&base, json!({"mock_scenario": "overflow_then_ok"}));
+    settings.context.keep_tokens = 80;
+    settings.context.compact_buffer_tokens = 100;
+    settings.context.auto_compact = false;
+    settings.provider.profile_override = Some(json!({
+        "family": "test",
+        "max_output_tokens": 32
+    }));
+
+    let client = Client::new(settings.provider.clone()).unwrap();
+    let config = AgentConfig::from_settings(&settings)
+        .with_max_turns(1)
+        .with_context_tokens(1_500);
+    let mut agent = Agent::new(client, settings, config).with_messages(long_conversation());
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("continue"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::Completed, "{:?}", outcome.error);
+    let events = seen.lock().expect("events").clone();
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Compacted { .. })));
+    assert_eq!(agent.messages()[0].role, "system");
+    assert!(agent.messages()[1]
+        .content
+        .as_str()
+        .unwrap_or_default()
+        .starts_with("<conversation-checkpoint>"));
 }

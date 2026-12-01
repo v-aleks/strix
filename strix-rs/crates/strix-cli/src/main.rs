@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use strix_agent::{system_prompt, Agent, AgentConfig, AgentEvent};
+use strix_agent::{system_prompt, Agent, AgentConfig, AgentEvent, SessionStore};
 use strix_config::Settings;
 use strix_llm::{preflight, ChatMessage, Client};
 
@@ -57,6 +57,12 @@ enum Command {
         /// Emit the final outcome as JSON instead of a transcript.
         #[arg(long)]
         json: bool,
+        /// Persist the run to a `SQLite` session database.
+        #[arg(long, value_name = "PATH")]
+        session: Option<PathBuf>,
+        /// Resume an existing session id created in --session.
+        #[arg(long, value_name = "ID")]
+        resume: Option<String>,
         /// Load a dotenv-style file before reading the environment.
         #[arg(long, value_name = "PATH")]
         env_file: Option<PathBuf>,
@@ -75,6 +81,8 @@ fn main() -> ExitCode {
             budget_tokens,
             interactive,
             json,
+            session,
+            resume,
             env_file,
         }) => run_agent(
             &AgentArgs {
@@ -85,6 +93,8 @@ fn main() -> ExitCode {
                 budget_tokens,
                 interactive,
                 json,
+                session,
+                resume,
             },
             env_file.as_deref(),
         ),
@@ -107,6 +117,8 @@ struct AgentArgs {
     budget_tokens: Option<u64>,
     interactive: bool,
     json: bool,
+    session: Option<PathBuf>,
+    resume: Option<String>,
 }
 
 fn run_doctor(json: bool, env_file: Option<&Path>) -> ExitCode {
@@ -203,8 +215,12 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         .system
         .clone()
         .unwrap_or_else(|| system_prompt(args.interactive, args.target.as_deref()));
+    let context_tokens = report
+        .context_window
+        .unwrap_or_else(|| settings.context_window());
     let mut config = AgentConfig::from_settings(&settings)
         .with_system_prompt(system)
+        .with_context_tokens(context_tokens)
         .interactive(args.interactive);
     if let Some(max_turns) = args.max_turns {
         config = config.with_max_turns(max_turns);
@@ -213,7 +229,56 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         config = config.with_budget(Some(budget));
     }
 
+    let mut resumed = None;
+    let mut persisted = None;
+    let mut session_id = None;
+    if let Some(path) = args.session.as_deref() {
+        let store = match SessionStore::open(path) {
+            Ok(store) => store,
+            Err(error) => {
+                eprintln!("strix agent: cannot open the session database: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let id = if let Some(resume) = args.resume.as_deref() {
+            if !store.session_exists(resume).unwrap_or(false) {
+                eprintln!(
+                    "strix agent: session {resume} does not exist in {}",
+                    path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+            match store.load(resume) {
+                Ok(messages) => resumed = Some(messages),
+                Err(error) => {
+                    eprintln!("strix agent: cannot load session {resume}: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            resume.to_owned()
+        } else {
+            match store.create_session(&settings.provider.model) {
+                Ok(id) => id,
+                Err(error) => {
+                    eprintln!("strix agent: cannot create a session: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        };
+        session_id = Some(id.clone());
+        persisted = Some((store, id));
+    } else if args.resume.is_some() {
+        eprintln!("strix agent: --resume requires --session");
+        return ExitCode::FAILURE;
+    }
+
     let mut agent = Agent::new(client, settings, config);
+    if let Some(messages) = resumed {
+        agent = agent.with_messages(messages);
+    }
+    if let Some((store, id)) = persisted {
+        agent = agent.with_session(store, id);
+    }
     let json = args.json;
     let sink = move |event: &AgentEvent| {
         if json {
@@ -235,6 +300,9 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
                 let mark = if *success { "ok" } else { "error" };
                 println!("<- {name} [{mark}]: {}", preview(content));
             }
+            AgentEvent::Compacted { before, after } => {
+                eprintln!("--- compacted {before} messages into {after} ---");
+            }
         }
     };
 
@@ -248,6 +316,7 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
             "budget_used": outcome.budget_used,
             "final_text": outcome.final_text,
             "error": outcome.error,
+            "session": session_id,
         });
         match serde_json::to_string_pretty(&payload) {
             Ok(text) => println!("{text}"),
@@ -263,6 +332,9 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
             outcome.turns,
             outcome.budget_used
         );
+        if let Some(id) = session_id.as_deref() {
+            println!("session: {id}");
+        }
         if let Some(error) = &outcome.error {
             eprintln!("error: {error}");
         }
