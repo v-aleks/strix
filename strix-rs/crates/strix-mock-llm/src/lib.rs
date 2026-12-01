@@ -1,4 +1,4 @@
-//! Mock `llama-server` used by the Rust test suite.
+//! Mock local server (`llama.cpp` or `vLLM`) used by the Rust test suite.
 //!
 //! The Python engine had no test that ever talked to a real provider, so its
 //! behaviour against an OpenAI-compatible server was unverified. The Rust port
@@ -55,6 +55,19 @@ pub enum Scenario {
     RateLimited,
     /// A stream that sends the first chunk and then stalls forever.
     StallAfterFirstChunk,
+    /// The first N requests fail with HTTP 500, the next one succeeds.
+    ///
+    /// The count comes from the `x-mock-fail-count` header (default 1).
+    TransientThenOk,
+    /// The first chunk is delayed, so the client's first-event timeout fires.
+    ///
+    /// The delay comes from the `x-mock-delay-ms` header (default 2000 ms).
+    SlowFirstEvent,
+    /// Every chunk after the first is delayed, so the idle timeout fires.
+    SlowBetweenEvents,
+    /// A reasoning delta precedes the tool call on servers with a reasoning
+    /// parser (`vLLM --reasoning-parser`).
+    ReasoningThenToolCall,
 }
 
 impl Scenario {
@@ -74,6 +87,10 @@ impl Scenario {
             "server_error" => Some(Self::ServerError),
             "rate_limited" => Some(Self::RateLimited),
             "stall_after_first_chunk" => Some(Self::StallAfterFirstChunk),
+            "transient_then_ok" => Some(Self::TransientThenOk),
+            "slow_first_event" => Some(Self::SlowFirstEvent),
+            "slow_between_events" => Some(Self::SlowBetweenEvents),
+            "reasoning_then_tool_call" => Some(Self::ReasoningThenToolCall),
             _ => None,
         }
     }
@@ -93,6 +110,10 @@ impl Scenario {
             Self::ServerError => "server_error",
             Self::RateLimited => "rate_limited",
             Self::StallAfterFirstChunk => "stall_after_first_chunk",
+            Self::TransientThenOk => "transient_then_ok",
+            Self::SlowFirstEvent => "slow_first_event",
+            Self::SlowBetweenEvents => "slow_between_events",
+            Self::ReasoningThenToolCall => "reasoning_then_tool_call",
         }
     }
 
@@ -111,7 +132,38 @@ impl Scenario {
             Self::ServerError,
             Self::RateLimited,
             Self::StallAfterFirstChunk,
+            Self::TransientThenOk,
+            Self::SlowFirstEvent,
+            Self::SlowBetweenEvents,
+            Self::ReasoningThenToolCall,
         ]
+    }
+}
+
+/// Which local server the mock emulates.
+///
+/// The transport is shared; only the probe surface and a few fields differ, so
+/// one mock serves both and the tests can run the same scenario matrix against
+/// each provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ServerKind {
+    /// Emulate `llama-server`: `/props` answers, `/version` does not, and
+    /// streamed usage arrives without asking.
+    #[default]
+    LlamaCpp,
+    /// Emulate `vllm serve`: `/version` answers, `/props` does not, usage is
+    /// sent only when `stream_options.include_usage` asks for it.
+    Vllm,
+}
+
+impl ServerKind {
+    /// The canonical name of the emulated server.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LlamaCpp => "llama_cpp",
+            Self::Vllm => "vllm",
+        }
     }
 }
 
@@ -120,6 +172,7 @@ impl Scenario {
 pub struct MockState {
     requests: Mutex<Vec<Value>>,
     turn: Mutex<u64>,
+    failures: Mutex<std::collections::HashMap<&'static str, u32>>,
 }
 
 impl MockState {
@@ -131,6 +184,28 @@ impl MockState {
     /// Every request body the mock has seen.
     pub async fn recorded_requests(&self) -> Vec<Value> {
         self.requests.lock().await.clone()
+    }
+
+    /// Count a failure for a scenario and report whether it should fail.
+    async fn should_fail(&self, scenario: Scenario, allowed_failures: u32) -> bool {
+        let mut guard = self.failures.lock().await;
+        let counter = guard.entry(scenario.as_str()).or_insert(0);
+        if *counter < allowed_failures {
+            *counter += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// How many times a scenario has failed so far.
+    pub async fn failure_count(&self, scenario: Scenario) -> u32 {
+        self.failures
+            .lock()
+            .await
+            .get(scenario.as_str())
+            .copied()
+            .unwrap_or(0)
     }
 
     async fn next_turn(&self) -> u64 {
@@ -145,16 +220,30 @@ impl MockState {
 pub struct AppState {
     state: Arc<MockState>,
     model: String,
+    kind: ServerKind,
 }
 
 impl AppState {
-    /// Create a state serving the given model name.
+    /// Create a state serving the given model name as `llama.cpp`.
     #[must_use]
     pub fn new(model: &str) -> Self {
+        Self::new_with_kind(model, ServerKind::LlamaCpp)
+    }
+
+    /// Create a state serving the given model name as the given server kind.
+    #[must_use]
+    pub fn new_with_kind(model: &str, kind: ServerKind) -> Self {
         Self {
             state: Arc::new(MockState::default()),
             model: model.to_owned(),
+            kind,
         }
+    }
+
+    /// The emulated server kind.
+    #[must_use]
+    pub fn kind(&self) -> ServerKind {
+        self.kind
     }
 
     /// Access the recorded request log.
@@ -173,7 +262,10 @@ pub fn router(state: AppState) -> Router {
         .route("/models", get(models))
         .route("/v1/props", get(props))
         .route("/props", get(props))
+        .route("/v1/version", get(version))
+        .route("/version", get(version))
         .route("/tokenize", post(tokenize))
+        .route("/v1/tokenize", post(tokenize))
         .route("/health", get(health))
         .route("/v1/health", get(health))
         .route("/", get(health))
@@ -186,59 +278,124 @@ pub fn router(state: AppState) -> Router {
 ///
 /// Returns an error when the listener cannot be bound.
 pub async fn serve_ephemeral(model: &str) -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
-    let state = AppState::new(model);
+    serve_ephemeral_kind(model, ServerKind::LlamaCpp).await
+}
+
+/// Start a mock server of the given kind on an ephemeral port.
+///
+/// # Errors
+///
+/// Returns an error when the listener cannot be bound.
+pub async fn serve_ephemeral_kind(
+    model: &str,
+    kind: ServerKind,
+) -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
+    let (base, handle, _state) = serve_ephemeral_with_state(model, kind).await?;
+    Ok((base, handle))
+}
+
+/// Start a mock server of the given kind and return its request log.
+///
+/// Tests that need to inspect the exact body the client sent use this form;
+/// the plain [`serve_ephemeral_kind`] is enough when only the response matters.
+///
+/// # Errors
+///
+/// Returns an error when the listener cannot be bound.
+pub async fn serve_ephemeral_with_state(
+    model: &str,
+    kind: ServerKind,
+) -> anyhow::Result<(String, tokio::task::JoinHandle<()>, Arc<MockState>)> {
+    let state = AppState::new_with_kind(model, kind);
+    let log = state.state();
     let app = router(state);
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let addr = listener.local_addr()?;
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    Ok((format!("http://{addr}"), handle))
+    Ok((format!("http://{addr}"), handle, log))
 }
 
 async fn health() -> impl IntoResponse {
     (axum::http::StatusCode::OK, "OK")
 }
 
-async fn models(State(state): State<AppState>) -> impl IntoResponse {
-    axum::Json(json!({
-        "object": "list",
-        "data": [{
-            "id": state.model,
-            "object": "model",
-            "owned_by": "mock",
-        }]
-    }))
+async fn version(State(state): State<AppState>) -> axum::response::Response {
+    if state.kind != ServerKind::Vllm {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::Json(json!({"error": "not found"})),
+        )
+            .into_response();
+    }
+    axum::Json(json!({"version": "0.0.0-mock"})).into_response()
 }
 
-async fn props(State(state): State<AppState>) -> impl IntoResponse {
+async fn models(State(state): State<AppState>) -> impl IntoResponse {
+    let mut entry = json!({
+        "id": state.model,
+        "object": "model",
+        "owned_by": "mock",
+    });
+    if state.kind == ServerKind::Vllm {
+        entry["max_model_len"] = json!(32_768);
+    }
+    axum::Json(json!({"object": "list", "data": [entry]}))
+}
+
+async fn props(State(state): State<AppState>) -> axum::response::Response {
+    if state.kind == ServerKind::Vllm {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::Json(json!({"error": "not found"})),
+        )
+            .into_response();
+    }
     axum::Json(json!({
         "model_path": format!("/models/{}.gguf", state.model),
         "n_ctx": 32_768,
+        "default_generation_settings": {"n_ctx": 32_768},
         "chat_template": "{{ bos }}{{ messages }}{{ eos }}",
     }))
+    .into_response()
 }
 
 async fn tokenize(
     State(state): State<AppState>,
     body: Option<axum::Json<Value>>,
 ) -> impl IntoResponse {
-    let text = body
-        .and_then(|json| {
-            json.0
-                .get("content")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
+    let payload = body.map_or_else(|| json!({}), |json| json.0);
+    let field = match state.kind {
+        ServerKind::LlamaCpp => "content",
+        ServerKind::Vllm => "prompt",
+    };
+    let text = payload
+        .get(field)
+        .and_then(Value::as_str)
         .unwrap_or_default();
-    let tokens = text.chars().count().div_ceil(4);
+    let count = text.chars().count().div_ceil(4);
     state
         .state
         .requests
         .lock()
         .await
-        .push(json!({"tokenize": text.len()}));
-    axum::Json(json!({"tokens": (0..tokens).collect::<Vec<usize>>()}))
+        .push(json!({"tokenize": text.len(), "field": field}));
+    let mut response = json!({"tokens": (0..count).collect::<Vec<usize>>()});
+    if state.kind == ServerKind::Vllm {
+        response["count"] = json!(count);
+        response["max_model_len"] = json!(32_768);
+    }
+    axum::Json(response)
+}
+
+/// Read a numeric header.
+fn header_number(headers: &HeaderMap, name: &str, default: u32) -> u32 {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(default)
 }
 
 /// Pick the scenario for this request.
@@ -264,6 +421,20 @@ async fn chat_completions(
     let body = body.map_or_else(|| json!({}), |json| json.0);
     let scenario = resolve_scenario(&headers, &body);
     let turn = state.state.next_turn().await;
+    let fail_count = body
+        .get("mock_fail_count")
+        .and_then(Value::as_u64)
+        .map_or_else(
+            || header_number(&headers, "x-mock-fail-count", 1),
+            |value| u32::try_from(value).unwrap_or(u32::MAX),
+        );
+    let delay_ms = body
+        .get("mock_delay_ms")
+        .and_then(Value::as_u64)
+        .map_or_else(
+            || header_number(&headers, "x-mock-delay-ms", 2_000),
+            |value| u32::try_from(value).unwrap_or(u32::MAX),
+        );
     state
         .state
         .requests
@@ -273,22 +444,34 @@ async fn chat_completions(
 
     match scenario {
         Scenario::ContextOverflow => {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                axum::Json(json!({
+            let payload = match state.kind {
+                ServerKind::LlamaCpp => json!({
                     "error": {
                         "message": "the request exceeds the available context size (32768 tokens)",
                         "type": "exceed_context_size_error",
                         "code": 400,
                     }
-                })),
-            )
-                .into_response();
+                }),
+                ServerKind::Vllm => json!({
+                    "object": "error",
+                    "message": "This model's maximum context length is 32768 tokens. However, you requested 40000 tokens.",
+                    "type": "BadRequestError",
+                    "code": 400,
+                }),
+            };
+            return (axum::http::StatusCode::BAD_REQUEST, axum::Json(payload)).into_response();
         }
         Scenario::ServerError => {
             return (
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                 axum::Json(json!({"error": {"message": "internal server error", "code": 500}})),
+            )
+                .into_response();
+        }
+        Scenario::TransientThenOk if state.state.should_fail(scenario, fail_count).await => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(json!({"error": {"message": "temporary failure", "code": 500}})),
             )
                 .into_response();
         }
@@ -303,11 +486,23 @@ async fn chat_completions(
     }
 
     let streaming = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let include_usage = body
+        .get("stream_options")
+        .and_then(|options| options.get("include_usage"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     if streaming {
-        stream_response(&state.model, scenario, turn)
+        stream_response(
+            &state.model,
+            scenario,
+            turn,
+            delay_ms,
+            state.kind,
+            include_usage,
+        )
     } else {
-        non_streaming_response(&state.model, scenario, turn)
+        non_streaming_response(&state.model, scenario, turn, state.kind)
     }
 }
 
@@ -371,7 +566,12 @@ fn finish_reason(scenario: Scenario) -> &'static str {
     }
 }
 
-fn non_streaming_response(model: &str, scenario: Scenario, turn: u64) -> axum::response::Response {
+fn non_streaming_response(
+    model: &str,
+    scenario: Scenario,
+    turn: u64,
+    kind: ServerKind,
+) -> axum::response::Response {
     let mut message = json!({"role": "assistant", "content": ""});
     let calls = tool_calls(scenario);
     if !calls.is_empty() {
@@ -379,6 +579,9 @@ fn non_streaming_response(model: &str, scenario: Scenario, turn: u64) -> axum::r
     }
     if scenario == Scenario::TextOnly {
         message["content"] = json!("No tool call needed; the answer is plain text.");
+    }
+    if scenario == Scenario::ReasoningThenToolCall && kind == ServerKind::Vllm {
+        message["reasoning_content"] = json!("The target needs a plain probe first.");
     }
 
     let payload = json!({
@@ -401,12 +604,23 @@ fn non_streaming_response(model: &str, scenario: Scenario, turn: u64) -> axum::r
     (axum::http::StatusCode::OK, axum::Json(payload)).into_response()
 }
 
-fn stream_response(model: &str, scenario: Scenario, turn: u64) -> axum::response::Response {
+fn stream_response(
+    model: &str,
+    scenario: Scenario,
+    turn: u64,
+    delay_ms: u32,
+    kind: ServerKind,
+    include_usage: bool,
+) -> axum::response::Response {
     let model = model.to_owned();
     let stream = async_stream::stream! {
         let id = format!("chatcmpl-mock-{turn}");
         let mut calls = tool_calls(scenario);
         let finish = finish_reason(scenario);
+
+        if scenario == Scenario::SlowFirstEvent {
+            tokio::time::sleep(Duration::from_millis(u64::from(delay_ms))).await;
+        }
 
         let first = json!({
             "id": id,
@@ -427,6 +641,21 @@ fn stream_response(model: &str, scenario: Scenario, turn: u64) -> axum::response
             return;
         }
 
+        if scenario == Scenario::ReasoningThenToolCall && kind == ServerKind::Vllm {
+            let reasoning = json!({
+                "id": id,
+                "object": "chat.completion.chunk",
+                "created": 1_700_000_000 + turn,
+                "model": "mock-model",
+                "choices": [{
+                    "index": 0,
+                    "delta": {"reasoning_content": "The target needs a plain probe first."},
+                    "finish_reason": Value::Null,
+                }]
+            });
+            yield Ok(format!("data: {reasoning}\n\n"));
+        }
+
         if scenario == Scenario::TextOnly {
             let delta = json!({
                 "id": id,
@@ -442,6 +671,9 @@ fn stream_response(model: &str, scenario: Scenario, turn: u64) -> axum::response
             yield Ok(format!("data: {delta}\n\n"));
         } else {
             for call in calls.drain(..) {
+                if scenario == Scenario::SlowBetweenEvents {
+                    tokio::time::sleep(Duration::from_millis(u64::from(delay_ms))).await;
+                }
                 let delta = json!({
                     "id": id,
                     "object": "chat.completion.chunk",
@@ -457,18 +689,43 @@ fn stream_response(model: &str, scenario: Scenario, turn: u64) -> axum::response
             }
         }
 
-        let final_chunk = json!({
-            "id": id,
-            "object": "chat.completion.chunk",
-            "created": 1_700_000_000 + turn,
-            "model": "mock-model",
-            "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
-            "usage": {
-                "prompt_tokens": 100 + turn,
-                "completion_tokens": 20,
-                "total_tokens": 120 + turn,
-            }
+        let usage = json!({
+            "prompt_tokens": 100 + turn,
+            "completion_tokens": 20,
+            "total_tokens": 120 + turn,
         });
+        let final_chunk = match kind {
+            // llama.cpp always reports usage in the final chunk.
+            ServerKind::LlamaCpp => json!({
+                "id": id,
+                "object": "chat.completion.chunk",
+                "created": 1_700_000_000 + turn,
+                "model": "mock-model",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                "usage": usage,
+            }),
+            // vLLM follows OpenAI: usage only on request, in a chunk with no choices.
+            ServerKind::Vllm => {
+                if include_usage {
+                    json!({
+                        "id": id,
+                        "object": "chat.completion.chunk",
+                        "created": 1_700_000_000 + turn,
+                        "model": "mock-model",
+                        "choices": [],
+                        "usage": usage,
+                    })
+                } else {
+                    json!({
+                        "id": id,
+                        "object": "chat.completion.chunk",
+                        "created": 1_700_000_000 + turn,
+                        "model": "mock-model",
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                    })
+                }
+            }
+        };
         yield Ok(format!("data: {final_chunk}\n\n"));
         yield Ok("data: [DONE]\n\n".to_owned());
     };

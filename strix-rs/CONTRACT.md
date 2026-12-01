@@ -6,6 +6,7 @@
 
 Ссылка на реализацию: `strix/` (Python, остаётся в репозитории как эталон).
 Ссылка на порт: `strix-rs/` (Cargo workspace).
+Провайдеры в деталях: [`PROVIDERS.md`](PROVIDERS.md).
 
 ---
 
@@ -15,7 +16,7 @@
 |---|---|
 | Ядро агента (`strix/core`) | порт в `strix-agent` |
 | CLI (`strix/interface/cli`) | порт в `strix-cli` |
-| TUI-backend (`strix/interface/tui/backend`) | порт в `strix-tui`; Go-sidecar `strix/interface/tui/cmd/strix-tui` остаётся как есть |
+| TUI-backend (`strix/interface/tui/backend`) | порт в `strix-tui`; Go-sidecar (`strix/interface/tui/cmd/strix-tui`) остаётся как есть |
 | Viewer (`strix/interface/viewer`) | **не портируется** — направление развития — полноценный TUI |
 | Отчёты (`strix/report`) | порт в `strix-report`; формат артефактов не меняется |
 | Инструменты (`strix/tools`) | порт в `strix-tools` |
@@ -28,33 +29,82 @@ Python-реализация не удаляется и остаётся рабо
 
 ---
 
-## 2. Провайдер: единственный локальный llama.cpp
+## 2. Провайдеры: llama.cpp и vLLM
 
-LiteLLM в порту **нет**. Это главное архитектурное отличие.
+LiteLLM в порту **нет**. Это главное архитектурное отличие. Вместо него —
+прямой клиент `OpenAI` chat-completions к двум локальным серверам:
 
-### 2.1 Что используется из протокола
+| Провайдер | Сервер | Базовый URL по умолчанию |
+|---|---|---|
+| `llama_cpp` | `llama-server` | `http://127.0.0.1:8080/v1` |
+| `vllm` | `vllm serve` | `http://127.0.0.1:8000/v1` |
+
+Вид провайдера задаётся `STRIX_LLM_PROVIDER` (`auto` по умолчанию) и
+определяется пробами сервера. `auto` перебирает адреса `8080`, затем `8000`,
+если `LLM_API_BASE` не задан; явный `LLM_API_BASE` — единственный кандидат.
+Явно заданный вид проверяется только своей пробой и не откатывается к другому
+провайдеру.
+
+### 2.1 Определение провайдера
+
+| Проба | llama.cpp | vLLM |
+|---|---|---|
+| `GET {base}/props` | 200 | 404 |
+| `GET {base}/version` | 404 | 200 |
+| `GET {base}/health` | 200 | 200 |
+
+Порядок для `auto`: `/props` → `llama_cpp`; иначе `/version` → `vllm`; иначе
+ошибка со списком проверенных адресов. Результат кэшируется на клиенте,
+доказательство показывается в `strix doctor`.
+
+### 2.2 Что используется из протокола
 
 | Эндпоинт | Назначение |
 |---|---|
-| `POST {LLM_API_BASE}/chat/completions` | основной вызов (stream и non-stream) |
-| `GET  {LLM_API_BASE}/models` | проверка доступности модели |
-| `GET  {LLM_API_BASE}/props` | размер контекстного окна, шаблон чата |
-| `POST {LLM_API_BASE}/tokenize` | точный подсчёт токенов |
-| `GET  {LLM_API_BASE}/health` | предполётная проверка |
+| `POST {base}/chat/completions` | основной вызов (stream и non-stream) |
+| `GET  {base}/models` | проверка доступности модели |
+| `GET  {base}/health` | предполётная проверка |
+| `GET  {base}/props` | контекстное окно и шаблон чата (**только llama.cpp**) |
+| `GET  {base}/version` | версия сервера (**только vLLM**) |
+| `POST {base}/tokenize` | точный подсчёт токенов, форма зависит от провайдера |
 
-### 2.2 Что не используется
+### 2.3 Токенизация
 
-* Responses API — llama.cpp его не реализует;
-* префиксы провайдеров (`openrouter/`, `ollama/`, …) — в `STRIX_LLM` пишется
-  чистое имя модели, как его знает сервер;
-* `reasoning_effort` — локальные модели не имеют отдельного reasoning-канала;
-* prompt caching (`CACHE_POINT`, `cached_tokens`) — у локального сервера нет
-  кеша между запросами в API-семантике;
-* `strict`-схемы инструментов — всегда выключены;
-* `tool_choice: "required"` — никогда; локальная модель отвечает прозой;
-* `parallel_tool_calls` — по умолчанию `false`.
+| Провайдер | Тело запроса | Ответ |
+|---|---|---|
+| llama.cpp | `{"content": "<text>"}` | `{"tokens": [...]}` |
+| vLLM | `{"model": "<model>", "prompt": "<text>"}` | `{"count": N, ...}` или `{"tokens": [...]}` |
 
-### 2.3 Обязательные поля запроса
+Если эндпоинт недоступен или ответил неожиданной формой — консервативная
+оценка `ceil(chars × 2 / 7)`, один раз с предупреждением.
+
+### 2.4 Контекстное окно
+
+Порядок разрешения:
+
+1. `context_tokens` из `STRIX_MODEL_PROFILE`;
+2. `default_generation_settings.n_ctx` из `/props` (llama.cpp; допускается
+   верхнеуровневый `n_ctx` старых сборок);
+3. `max_model_len` обслуживаемой модели из `/v1/models` (vLLM);
+4. `max_model_len` из ответа `/tokenize` (vLLM);
+5. `context_tokens` профиля семейства;
+6. fallback `200 000` токенов с предупреждением.
+
+Серверное значение всегда приоритетнее профиля: если сервер сообщил окно
+меньше, используется оно.
+
+### 2.5 Что не используется
+
+* Responses API — локальные серверы его не реализуют;
+* префиксы провайдеров (`openrouter/`, `anthropic/`, …) — облачные провайдеры
+  не поддерживаются; `STRIX_LLM` — чистое имя модели, как его знает сервер;
+* `reasoning_effort`, prompt caching, `strict`-схемы, `tool_choice: "required"` —
+  отсутствуют; `parallel_tool_calls` берётся из профиля модели;
+* LiteLLM: `model_cost`, `token_counter`, `completion_cost`,
+  `get_llm_provider`, `drop_params`, `modify_params`, колбэки, патчи
+  провайдеров.
+
+### 2.6 Обязательные поля запроса
 
 ```json
 {
@@ -67,26 +117,33 @@ LiteLLM в порту **нет**. Это главное архитектурно
 }
 ```
 
+Для vLLM в стриминге добавляется `"stream_options": {"include_usage": true}`:
+без него сервер не присылает `usage`, и бюджет скана видит ноль. llama.cpp
+присылает `usage` в последнем чанке самостоятельно, поэтому поле ей не
+отправляется.
+
 Дополнительные поля (`top_p`, `top_k`, `seed`, …) передаются через
-`LLM_EXTRA_BODY` и **мерджатся в тело запроса** без вмешательства кода.
+`LLM_EXTRA_BODY` и **мерджатся в тело запроса** последними, перекрывая
+провайдерные значения.
 
-### 2.4 Профили моделей
+### 2.7 Профили моделей
 
-Ожидаются две семьи: Gemma и Qwen (разные версии). Профиль описания в
-`strix-config` (`ModelProfile`), переопределяется через `STRIX_MODEL_PROFILE`
-(JSON или имя семейства).
+Профиль описания в `strix-config` (`ModelProfile`), переопределяется через
+`STRIX_MODEL_PROFILE` (JSON или имя семейства) и
+`LLM_MAX_TOOL_CALLS_PER_TURN`.
 
-| Поле | Gemma | Qwen | Неизвестная модель |
-|---|---|---|---|
-| `tool_call_id_mode` | `synthesize` | `positional` | `synthesize` |
-| `supports_parallel_tool_calls` | `false` | `true` | `false` |
-| `supports_reasoning` | `false` | `false` | `false` |
-| `max_tool_calls_per_turn` | `1` | `8` | `8` |
+| Поле | Gemma | Qwen | Неизвестная модель | vLLM (любая) |
+|---|---|---|---|---|
+| `tool_call_id_mode` | `synthesize` | `positional` | `synthesize` | `server` |
+| `supports_parallel_tool_calls` | `false` | `true` | `false` | из профиля |
+| `supports_reasoning` | `false` | `false` | `false` | по флагу сервера |
+| `max_tool_calls_per_turn` | `1` | `8` | `8` | из профиля |
 
 Правило: **неизвестная модель получает консервативный профиль** — движок никогда
-не полагается на оптимистичное поведение.
+не полагается на оптимистичное поведение. vLLM генерирует `id` вызовов сам,
+поэтому клиент их не синтезирует.
 
-### 2.5 Гигиена tool-call
+### 2.8 Гигиена tool-call
 
 Переносится из `strix/config/tool_call_{ids,arguments,limits}.py`:
 
@@ -95,6 +152,35 @@ LiteLLM в порту **нет**. Это главное архитектурно
 * обрезанные аргументы (`finish_reason=length` посреди JSON) → попытка починки,
   иначе вызов отклоняется с диагностикой, а не падает;
 * число вызовов за ход ограничивается `max_tool_calls_per_turn` профиля.
+
+### 2.9 Reasoning
+
+Если сервер присылает `reasoning_content` или `reasoning` в дельте (vLLM с
+`--reasoning-parser`), текст складывается в `ChatResponse.reasoning` для
+осмотра и учёта. Он **не** подмешивается в `content` и не возвращается модели
+следующим ходом.
+
+### 2.10 Ошибки и повторы
+
+| Ситуация | Поведение |
+|---|---|
+| 429, 500, 502, 503, 504, 408, 425 | повтор с экспоненциальной задержкой; `Retry-After` учитывается, потолок — `LLM_RETRY_MAX_DELAY` (по умолчанию 90 с) |
+| 401, 403 | `ClientError::Auth`, без повторов |
+| 404 | `ClientError::ModelNotFound` + список обслуживаемых моделей |
+| 400 с текстом про контекст | `ClientError::ContextOverflow { limit }`, без повторов; задел для компакции |
+| 400 прочее | без повторов |
+| обрыв соединения | повтор |
+
+### 2.11 Журнал запросов
+
+Каждая попытка обращения к провайдеру порождает одно событие журнала — в том
+числе повтор. Событие повторяет формат Python-движка (`strix/llm/request_log.py`):
+идентификатор попытки, маршрут (`local`), провайдер (`llama.cpp` или `vLLM`),
+модель, хост, признак стриминга, исход, HTTP-статус, идентификатор запроса
+провайдера, время начала и окончания, длительность, токены, размеры тел, время
+до первого токена, причина остановки, заголовки ответа и ограниченные детали.
+Сырые тела запросов и ответов не сохраняются — только их размеры. API-ключ в
+журнал не попадает.
 
 ---
 
@@ -105,15 +191,22 @@ LiteLLM в порту **нет**. Это главное архитектурно
 | Переменная | Назначение | Значение по умолчанию |
 |---|---|---|
 | `STRIX_LLM` | имя модели на сервере | **обязательна** |
-| `LLM_API_BASE` | базовый URL провайдера | `http://127.0.0.1:8080/v1` |
-| `LLM_API_KEY` | необязательный ключ (для обратного прокси) | — |
+| `STRIX_LLM_PROVIDER` | `auto`, `llama_cpp` или `vllm` | `auto` |
+| `LLM_API_BASE` | базовый URL провайдера | по виду провайдера |
+| `LLM_BASE_URL` | алиас `LLM_API_BASE` | — |
+| `LLM_API_KEY` | необязательный ключ (для `--api-key` или обратного прокси) | — |
 | `LLM_EXTRA_HEADERS` | JSON-объект дополнительных заголовков | — |
 | `LLM_EXTRA_BODY` | JSON-объект дополнительных полей тела | — |
 | `LLM_DISABLE_STREAMING` | выключить SSE | `false` |
 | `LLM_TIMEOUT` | таймаут запроса, с | `300` |
+| `LLM_PREFLIGHT_TIMEOUT` | таймаут проб `/health`, `/models`, `/props`, `/version`, с | `30` |
+| `LLM_MAX_RETRIES` | число повторов временных сбоев | `5` |
+| `LLM_RETRY_BASE_DELAY` | базовая задержка повтора, с | `2` |
+| `LLM_RETRY_MAX_DELAY` | потолок задержки повтора (в том числе для `Retry-After`), с | `90` |
 | `LLM_STREAM_FIRST_EVENT_TIMEOUT` | таймаут первого события, с | `120` |
 | `LLM_STREAM_IDLE_TIMEOUT` | таймаут паузы в потоке, с | `300` |
 | `LLM_STREAM_TOTAL_TIMEOUT` | полный таймаут потока, с | `600` |
+| `LLM_MAX_TOOL_CALLS_PER_TURN` | переопределение лимита вызовов за ход | из профиля |
 | `STRIX_MAX_BUDGET_TOKENS` | бюджет скана в токенах | без ограничений |
 | `STRIX_MAX_BUDGET` | бюджет в USD (необязателен) | — |
 | `STRIX_MAX_TURNS` | максимум ходов агента | `500` |
@@ -126,6 +219,7 @@ LiteLLM в порту **нет**. Это главное архитектурно
 | `STRIX_TOOL_OUTPUT_MAX_TOKENS` | порог усечения вывода инструмента | `8000` |
 | `STRIX_TOOL_OUTPUT_MAX_LINES` | порог усечения по строкам | `2000` |
 | `STRIX_TOOL_OUTPUT_MAX_BYTES` | порог усечения по байтам | `51200` |
+| `STRIX_TLS_CA_BUNDLE` | PEM-бандл для HTTPS-эндпоинта с приватным CA | — |
 | `STRIX_IMAGE` | образ песочницы | `ghcr.io/usestrix/strix-sandbox:1.4.0` |
 | `STRIX_MAX_CONTEXT_IMAGES` | максимум изображений в контексте | `3` |
 | `STRIX_DEDUPE_ENABLED` | LLM-дедупликация находок | `true` |
@@ -134,13 +228,10 @@ LiteLLM в порту **нет**. Это главное архитектурно
 
 ### 3.2 Удаляются (LiteLLM-специфичные)
 
-`STRIX_API_TYPE`, `OPENAI_API_KEY`/`OPENAI_API_BASE`/`OPENAI_BASE_URL`/
-`LITELLM_BASE_URL`/`OLLAMA_API_BASE` как **основной** путь (алиасы `LLM_API_BASE`
-и `LLM_API_KEY` поддерживаются для совместимости), `STRIX_REASONING_EFFORT`,
-`STRIX_PROMPT_CACHE`, `STRIX_CACHE_BLOCK_TOKENS`,
-`STRIX_FORCE_REQUIRED_TOOL_CHOICE`, `STRIX_PARALLEL_TOOL_CALLS`,
-`STRIX_LLM_CACHED_INPUT_COST_PER_MTOK` (кеша нет; переменная читается, но
-влияет только на отчётность).
+`STRIX_API_TYPE`, `LITELLM_BASE_URL`/`OLLAMA_API_BASE` как **основной** путь
+(алиасы `LLM_API_BASE` и `OPENAI_API_KEY` поддерживаются для совместимости),
+`STRIX_REASONING_EFFORT`, `STRIX_PROMPT_CACHE`, `STRIX_CACHE_BLOCK_TOKENS`,
+`STRIX_FORCE_REQUIRED_TOOL_CHOICE`, `STRIX_PARALLEL_TOOL_CALLS`.
 
 ### 3.3 Бюджет
 
@@ -214,9 +305,12 @@ uv run python scripts/export_golden_fixtures.py
 
 ---
 
-## 6. Mock-провайдер
+## 6. Mock-прововайдер
 
-`strix-rs/crates/strix-mock-llm` — mock `llama-server` для тестов.
+`strix-rs/crates/strix-mock-llm` — mock локального сервера для тестов. Один
+сервер эмулирует оба вида (`ServerKind::LlamaCpp` и `ServerKind::Vllm`):
+различаются `/props`/`/version`, форма `/tokenize`, наличие `max_model_len` и
+поведение `usage` в стриме.
 
 Сценарии выбираются заголовком `X-Mock-Scenario` или полем `mock_scenario` тела:
 
@@ -229,10 +323,18 @@ uv run python scripts/export_golden_fixtures.py
 | `tool_call_parallel` | два параллельных вызова с `id` `0`/`1` |
 | `text_only` | ответ без вызова инструмента |
 | `finish_length` | `finish_reason = "length"` |
-| `context_overflow` | HTTP 400 «превышен контекст» |
+| `context_overflow` | HTTP 400; текст различается по виду сервера |
 | `server_error` | HTTP 500 |
 | `rate_limited` | HTTP 429 |
 | `stall_after_first_chunk` | поток замирает → клиент обязан сработать по таймауту |
+| `transient_then_ok` | первые N попыток — HTTP 500, следующая успешна → проверка повторов |
+| `slow_first_event` | первое событие с задержкой → проверка таймаута первого события |
+| `slow_between_events` | пауза между событиями → проверка таймаута паузы |
+| `reasoning_then_tool_call` | `reasoning_content` перед вызовом (vLLM) → текст не смешивается с content |
+
+Сценарий выбирается полем `mock_scenario` тела запроса (или заголовком
+`X-Mock-Scenario`); `mock_fail_count` и `mock_delay_ms` управляют числом
+отказов и задержкой.
 
 ---
 
@@ -242,6 +344,7 @@ uv run python scripts/export_golden_fixtures.py
 |---|---|
 | headless-скан | `0` — чисто, `1` — фатальная ошибка, `2` — найдены уязвимости |
 | интерактивный | всегда `0` |
+| `strix doctor` | `0` — готов к скану, `1` — ошибка конфигурации или провайдер не готов |
 | cloud | `0` успех, `1` ошибка, `2` неверное использование, `4` нет прав/лимита, `5` требуется оплата, `130` прерывание |
 
 ---
@@ -295,6 +398,7 @@ Rust-реализация заменяет Python-backend; Go-sidecar не ме�
 | `strix/report/**` | `strix-report` |
 | `strix/interface/tui/backend/**` | `strix-tui` |
 | `strix/interface/cli/**` | `strix-cli` |
+| провайдерная настройка (LiteLLM) | `strix-config::ProviderKind` + `strix-llm::provider` |
 
 ---
 
@@ -303,6 +407,10 @@ Rust-реализация заменяет Python-backend; Go-sidecar не ме�
 * LiteLLM целиком: `model_cost`, `token_counter`, `completion_cost`,
   `get_llm_provider`, `validate_environment`, `drop_params`, `modify_params`,
   колбэки успеха/провала, патч `litellm.OpenrouterConfig`;
+* облачных провайдеров (OpenAI, Anthropic, Azure, Vertex AI, Bedrock, Groq,
+  OpenRouter и прочие) и их схемы аутентификации; поддерживаются только
+  локальные llama.cpp и vLLM;
+* Responses API, prompt caching, `reasoning_effort`;
 * SDK `openai-agents`: `Runner.run_streamed`, `RunHooks`,
   `agents.memory.SQLiteSession`, `agents.sandbox.*`, `agents.mcp.*`,
   `agents.models.interface.Model`, `agents.usage.Usage`, `agents.retry.*` —

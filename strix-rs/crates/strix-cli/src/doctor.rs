@@ -1,0 +1,257 @@
+//! `strix doctor`: verify the provider configuration before a scan.
+//!
+//! This is the early CLI slice of the Rust engine. It resolves the settings,
+//! detects the local provider, runs the preflight probes and prints a
+//! report that is safe to paste into an issue: the API key is only ever shown
+//! as "set" or "unset".
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use strix_config::{ProviderKind, Settings};
+use strix_llm::{preflight, Client, PreflightReport};
+
+/// The full diagnostic report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DoctorReport {
+    /// The resolved settings with every secret redacted.
+    pub settings: serde_json::Value,
+    /// The provider the transport resolved.
+    pub provider: ProviderKind,
+    /// Which probe identified the provider.
+    pub evidence: String,
+    /// The preflight checks.
+    pub preflight: PreflightReport,
+    /// A sample token count, when the tokenizer answered.
+    pub tokenizer_sample: Option<u64>,
+    /// Whether the engine may start a scan.
+    pub ready: bool,
+}
+
+/// Run the doctor against the process environment.
+///
+/// Call [`load_env_file`] first (the CLI does it before starting the async
+/// runtime) so a checked-in `.env` never wins over an explicit `export`.
+///
+/// # Errors
+///
+/// Returns the human-readable reason when the environment or the provider
+/// cannot be resolved. A reachable-but-not-ready server is reported in the
+/// returned [`DoctorReport`], not as an error.
+pub async fn diagnose() -> Result<DoctorReport, String> {
+    let mut settings = Settings::from_env().map_err(|error| error.to_string())?;
+    let client = Client::connect(settings.provider.clone())
+        .await
+        .map_err(|error| error.to_string())?;
+    settings.provider = client.settings().clone();
+    let preflight = preflight::check(&client).await;
+    let tokenizer_sample = if preflight.tokenizer_available {
+        Some(client.count_tokens("strix doctor probe").await)
+    } else {
+        None
+    };
+
+    Ok(DoctorReport {
+        settings: settings.describe_redacted(),
+        provider: client.provider().kind(),
+        evidence: client.evidence().to_owned(),
+        ready: preflight.is_ready(),
+        preflight,
+        tokenizer_sample,
+    })
+}
+
+/// Render the report for a terminal.
+#[must_use]
+pub fn render_human(report: &DoctorReport) -> String {
+    let mut lines = vec![
+        "strix doctor (rust engine)".to_owned(),
+        format!("provider: {}", report.provider.as_str()),
+        format!("evidence: {}", report.evidence),
+    ];
+    if let Some(provider) = report.settings.get("provider") {
+        if let Some(base) = provider.get("api_base").and_then(serde_json::Value::as_str) {
+            lines.push(format!("api base: {base}"));
+        }
+        if let Some(model) = provider.get("model").and_then(serde_json::Value::as_str) {
+            lines.push(format!("model: {model}"));
+        }
+        if let Some(key) = provider.get("api_key").and_then(serde_json::Value::as_str) {
+            lines.push(format!("api key: {key}"));
+        }
+    }
+    match report.preflight.context_window {
+        Some(window) => lines.push(format!(
+            "context window: {window} ({})",
+            report
+                .preflight
+                .context_window_source
+                .as_deref()
+                .unwrap_or("unknown source")
+        )),
+        None => lines.push("context window: unknown".to_owned()),
+    }
+    lines.push(format!(
+        "tokenizer: {}",
+        if report.preflight.tokenizer_available {
+            "ok"
+        } else {
+            "unavailable (estimates only)"
+        }
+    ));
+    if let Some(sample) = report.tokenizer_sample {
+        lines.push(format!("tokenizer sample: {sample} tokens"));
+    }
+    if report.preflight.available_models.is_empty() {
+        lines.push("models: not reported".to_owned());
+    } else {
+        lines.push(format!(
+            "models: {}",
+            report.preflight.available_models.join(", ")
+        ));
+    }
+    if !report.preflight.warnings.is_empty() {
+        lines.push("warnings:".to_owned());
+        for warning in &report.preflight.warnings {
+            lines.push(format!("  - {warning}"));
+        }
+    }
+    lines.push(format!(
+        "ready: {}",
+        if report.ready { "yes" } else { "no" }
+    ));
+    lines.join("\n")
+}
+
+/// Render the report as stable JSON.
+///
+/// # Errors
+///
+/// Returns an error only when the report cannot be serialized, which cannot
+/// happen for the value types it contains.
+pub fn render_json(report: &DoctorReport) -> Result<String, String> {
+    serde_json::to_string_pretty(report).map_err(|error| error.to_string())
+}
+
+/// Read a dotenv-style file into key/value pairs.
+///
+/// Blank lines and `#` comments are ignored, values may be quoted, and a line
+/// without `=` is skipped. Kept pure so it is testable without touching the
+/// process environment.
+#[must_use]
+pub fn parse_env_file(content: &str) -> Vec<(String, String)> {
+    content
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (key, value) = line.split_once('=')?;
+            let key = key.trim();
+            if key.is_empty() {
+                return None;
+            }
+            let value = value.trim().trim_matches(['"', '\'']);
+            Some((key.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+/// Load a dotenv-style file into the process environment.
+///
+/// Variables that are already set are left untouched.
+///
+/// # Errors
+///
+/// Returns a readable error when the file cannot be read.
+pub fn load_env_file(path: &Path) -> Result<(), String> {
+    let content = std::fs::read_to_string(path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    for (key, value) in parse_env_file(&content) {
+        if std::env::var_os(&key).is_none() {
+            std::env::set_var(key, value);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn an_env_file_skips_comments_and_quotes_values() {
+        let parsed = parse_env_file(
+            "# comment\nSTRIX_LLM=\"qwen3\"\n\nLLM_API_BASE='http://127.0.0.1:8000/v1'\nbroken\n",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                ("STRIX_LLM".to_owned(), "qwen3".to_owned()),
+                (
+                    "LLM_API_BASE".to_owned(),
+                    "http://127.0.0.1:8000/v1".to_owned()
+                ),
+            ]
+        );
+    }
+
+    fn sample_report() -> DoctorReport {
+        DoctorReport {
+            settings: serde_json::json!({
+                "provider": {
+                    "api_base": "http://127.0.0.1:8000/v1",
+                    "model": "qwen3",
+                    "api_key": "unset",
+                }
+            }),
+            provider: ProviderKind::Vllm,
+            evidence: "GET /version answered 200".to_owned(),
+            preflight: PreflightReport {
+                provider: ProviderKind::Vllm,
+                evidence: "GET /version answered 200".to_owned(),
+                healthy: true,
+                model_available: true,
+                context_window: Some(32_768),
+                context_window_source: Some("server".to_owned()),
+                tokenizer_available: true,
+                available_models: vec!["qwen3".to_owned()],
+                warnings: Vec::new(),
+            },
+            tokenizer_sample: Some(4),
+            ready: true,
+        }
+    }
+
+    #[test]
+    fn the_human_report_names_the_provider_and_readiness() {
+        let text = render_human(&sample_report());
+        assert!(text.contains("provider: vllm"));
+        assert!(text.contains("context window: 32768 (server)"));
+        assert!(text.contains("ready: yes"));
+        assert!(!text.contains("sk-"));
+    }
+
+    #[test]
+    fn the_json_report_is_stable_and_structured() {
+        let json = render_json(&sample_report()).expect("a report");
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        assert_eq!(parsed["provider"], "vllm");
+        assert_eq!(parsed["ready"], true);
+        assert_eq!(parsed["preflight"]["context_window"], 32_768);
+    }
+
+    #[test]
+    fn a_failing_server_is_not_ready() {
+        let mut report = sample_report();
+        report.ready = false;
+        report.preflight.healthy = false;
+        report.preflight.warnings = vec!["the provider is unreachable".to_owned()];
+        let text = render_human(&report);
+        assert!(text.contains("ready: no"));
+        assert!(text.contains("the provider is unreachable"));
+    }
+}

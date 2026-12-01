@@ -10,15 +10,15 @@
 
 | Крейт | Назначение |
 |---|---|
-| `strix-config` | окружение, профили моделей, бюджет |
-| `strix-llm` | клиент чат-комплишенов для локального `llama-server` |
+| `strix-config` | окружение, выбор провайдера, профили моделей, бюджет |
+| `strix-llm` | клиент чат-комплишенов для локальных `llama.cpp` и `vLLM`, определение провайдера |
 | `strix-agent` | цикл агента, бюджет, сессии, компакция контекста |
 | `strix-tools` | реестр инструментов, JSON-схемы, приведение аргументов |
 | `strix-runtime` | песочница Docker, рабочая папка, управление Caido |
 | `strix-report` | находки, SARIF 2.1.0, покрытие, учёт токенов |
 | `strix-tui` | backend протокола TUI версии 3 (Go-sidecar не меняется) |
-| `strix-cli` | точка входа CLI |
-| `strix-mock-llm` | mock `llama-server` со сценариями отказа |
+| `strix-cli` | точка входа CLI (`strix doctor`) |
+| `strix-mock-llm` | mock `llama.cpp`/`vLLM` со сценариями отказа |
 | `strix-contracts` | контрактные тесты по golden-фикстурам |
 
 ## Сборка и проверка
@@ -42,12 +42,21 @@ uv run python scripts/export_golden_fixtures.py
 Результат: `crates/strix-contracts/tests/fixtures/golden/` — 20 сценариев и
 JSON-схемы 43 инструментов агента.
 
-## Провайдер
+## Провайдеры
 
-Один локальный провайдер, совместимый с OpenAI chat-completions:
+Поддерживаются два локальных сервера, совместимых с OpenAI chat-completions:
+`llama.cpp` (`llama-server`) и `vLLM` (`vllm serve`). Вид определяется пробами
+`/props` и `/version`; `STRIX_LLM_PROVIDER` позволяет задать его явно.
 
 ```bash
 export STRIX_LLM="qwen3-coder-30b"
-export LLM_API_BASE="http://127.0.0.1:8080/v1"
-cargo run -p strix-mock-llm -- --port 8080   # для локальных проверок
+export LLM_API_BASE="http://127.0.0.1:8080/v1"   # llama.cpp; для vLLM — :8000
+export STRIX_LLM_PROVIDER="auto"                 # auto | llama_cpp | vllm
+cargo run -p strix-cli -- doctor                # проверка перед сканом
+
+# локальная проверка без настоящей модели:
+cargo run -p strix-mock-llm -- --port 8080 --kind llama_cpp --model qwen3-coder-30b
+cargo run -p strix-mock-llm -- --port 8000 --kind vllm --model qwen3-coder-30b
 ```
+
+Подробности — [`PROVIDERS.md`](PROVIDERS.md).

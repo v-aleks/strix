@@ -1,18 +1,20 @@
-//! OpenAI-compatible chat-completions client for the single local provider.
+//! `OpenAI`-compatible chat-completions client for local providers.
 //!
-//! Scope of the crate (phase 1):
+//! The crate is the whole provider surface of the Rust engine:
 //!
-//! * request assembly against `{api_base}/chat/completions`,
-//! * SSE streaming with first-event, idle-gap and total-timeout bounds,
-//! * transient-failure retries with exponential backoff,
-//! * tool-call hygiene — id synthesis, argument repair, per-turn call cap,
-//! * token counting through the server's `/tokenize` endpoint,
-//! * request logging with the same event schema the Python engine emits.
-//!
-//! Phase 0 ships the transport skeleton: request assembly, a non-streaming
-//! call and the provider health probe. They exist so the Rust engine can be
-//! exercised against the mock `llama-server` from the very first commit, and
-//! so a contract break in the wire format shows up here rather than in phase 1.
+//! * provider detection between `llama.cpp` and `vLLM`, and the small protocol
+//!   differences between them (tokenizer shape, context window, streamed usage,
+//!   reasoning channel);
+//! * request assembly against `{api_base}/chat/completions`, with no field a
+//!   local provider does not implement;
+//! * streaming with three independent bounds — first event, idle gap and total
+//!   duration;
+//! * retries with exponential backoff for transient failures only;
+//! * tool-call hygiene: id synthesis, argument repair, per-turn call cap;
+//! * token counting through the server's provider-specific tokenizer;
+//! * startup probes (`/health`, `/models`, `/props`, `/version`);
+//! * a structured request log with the same event schema the Python engine
+//!   emits.
 
 use std::time::Duration;
 
@@ -20,20 +22,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub mod client;
+pub mod events;
+pub mod preflight;
+pub mod provider;
+pub mod retry;
+pub mod stream;
+pub mod tokenize;
+pub mod tool_calls;
 pub mod types;
+pub mod util;
 
 pub use client::{Client, ClientError};
+pub use events::{EventBus, LlmCallContext, LlmRequestEvent, Outcome};
+pub use preflight::PreflightReport;
+pub use provider::{DetectError, Detection, Provider};
+pub use retry::RetryPolicy;
+pub use stream::{ChatChunk, StreamAssembler, StreamError};
+pub use tool_calls::{sanitize_calls, TurnCallIdRewriter, TurnToolCallLimiter};
 pub use types::{ChatMessage, ChatRequest, ChatResponse, ToolCall, Usage};
 
-/// The provider this crate speaks to.
-pub const PROVIDER_NAME: &str = "llama.cpp";
-
-/// Build the request body for a chat-completions call.
-///
-/// The body is deliberately plain: `llama.cpp` accepts the `OpenAI` shape, and
-/// every field the Python engine used to send through `LiteLLM` but that
-/// llama.cpp ignores (provider routing, reasoning effort, prompt caching)
-/// is simply absent.
+/// Build the request body for a non-streaming chat-completions call.
 #[must_use]
 pub fn build_chat_request(
     model: &str,
@@ -42,12 +50,48 @@ pub fn build_chat_request(
     extra_body: &Value,
     parallel_tool_calls: bool,
 ) -> Value {
+    build_chat_request_with_stream(
+        model,
+        messages,
+        tools,
+        extra_body,
+        parallel_tool_calls,
+        false,
+        false,
+    )
+}
+
+/// Build the request body for a chat-completions call.
+///
+/// `stream` selects the transport: the server sends server-sent events instead
+/// of one JSON document. `include_usage` asks a provider that only reports
+/// streamed usage on request (`vLLM`) to send it; `llama.cpp` reports it
+/// anyway, so the field is not sent there.
+///
+/// The body is deliberately plain: both supported servers accept the `OpenAI`
+/// shape, and every field the Python engine used to send through `LiteLLM` but
+/// that a local server ignores (provider routing, reasoning effort, prompt
+/// caching) is simply absent.
+#[must_use]
+pub fn build_chat_request_with_stream(
+    model: &str,
+    messages: &[ChatMessage],
+    tools: Option<&[Value]>,
+    extra_body: &Value,
+    parallel_tool_calls: bool,
+    stream: bool,
+    include_usage: bool,
+) -> Value {
     let mut body = json!({
         "model": model,
         "messages": messages,
-        "stream": false,
+        "stream": stream,
         "parallel_tool_calls": parallel_tool_calls,
     });
+
+    if stream && include_usage {
+        body["stream_options"] = json!({"include_usage": true});
+    }
 
     if let Some(tools) = tools {
         if !tools.is_empty() {
@@ -68,12 +112,6 @@ pub fn build_chat_request(
     }
 
     body
-}
-
-/// Timeout derived from a seconds count.
-#[must_use]
-pub fn seconds(value: u64) -> Duration {
-    Duration::from_secs(value)
 }
 
 /// Serialize a request body for the wire.
@@ -113,4 +151,14 @@ impl ProviderError {
             retryable: matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
         }
     }
+}
+
+/// The default bounds of a streamed call.
+#[must_use]
+pub fn default_stream_bounds() -> (Duration, Duration, Duration) {
+    (
+        Duration::from_secs(120),
+        Duration::from_secs(300),
+        Duration::from_secs(600),
+    )
 }

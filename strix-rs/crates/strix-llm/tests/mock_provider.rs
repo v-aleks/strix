@@ -3,26 +3,47 @@
 
 //! The Rust client against the mock `llama-server`.
 //!
-//! This is the first place where the Rust engine talks the provider protocol,
-//! so the failures it must survive are exercised here rather than in phase 1.
+//! This is where the phase-1 acceptance criteria are checked: every failure
+//! mode the local provider exhibits has to be survivable.
 
-use serde_json::json;
-use strix_config::ProviderSettings;
-use strix_llm::{ChatMessage, ChatRequest, Client};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-fn client_for(base: &str) -> Client {
-    let settings = ProviderSettings {
+use serde_json::{json, Value};
+use strix_config::{ProviderSettings, ToolCallIdMode};
+use strix_llm::{
+    preflight, tokenize, ChatMessage, ChatRequest, Client, ClientError, LlmCallContext,
+    LlmRequestEvent,
+};
+
+fn settings(base: &str, extra_body: Value) -> ProviderSettings {
+    ProviderSettings {
         api_base: format!("{base}/v1"),
         model: "mock-model".to_owned(),
+        extra_body,
+        // Tests must not wait minutes for a timeout.
+        stream_first_event_timeout_secs: 1,
+        stream_idle_timeout_secs: 1,
+        stream_total_timeout_secs: 3,
+        retry_base_delay_secs: 1,
+        retry_max_delay_secs: 2,
         ..ProviderSettings::default()
-    };
+    }
+}
+
+fn client(base: &str, extra_body: Value) -> Client {
+    let settings = settings(base, extra_body);
     Client::new(settings).unwrap_or_else(|err| panic!("client cannot be built: {err}"))
+}
+
+fn request() -> ChatRequest {
+    ChatRequest::new("mock-model", vec![ChatMessage::user("hello")])
 }
 
 #[tokio::test]
 async fn health_probe_succeeds_against_the_mock() {
     let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
-    let client = client_for(&base);
+    let client = client(&base, json!({}));
     client
         .health()
         .await
@@ -32,11 +53,10 @@ async fn health_probe_succeeds_against_the_mock() {
 #[tokio::test]
 async fn chat_completion_returns_the_tool_call() {
     let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
-    let client = client_for(&base);
+    let client = client(&base, json!({}));
 
-    let request = ChatRequest::new("mock-model", vec![ChatMessage::user("hello")]);
     let response = client
-        .chat_completions(&request)
+        .chat_completions(&request(), &LlmCallContext::default())
         .await
         .unwrap_or_else(|err| panic!("call failed: {err}"));
 
@@ -47,26 +67,32 @@ async fn chat_completion_returns_the_tool_call() {
 }
 
 #[tokio::test]
-async fn context_overflow_is_reported_as_a_status_error() {
+async fn a_transient_failure_is_retried_until_it_succeeds() {
     let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
-    // The scenario travels in the request body, so the client can send it
-    // through its extra-body channel.
-    let settings = ProviderSettings {
-        api_base: format!("{base}/v1"),
-        model: "mock-model".to_owned(),
-        extra_body: json!({"mock_scenario": "context_overflow"}),
-        ..ProviderSettings::default()
-    };
-    let client = Client::new(settings).unwrap();
+    let client = client(
+        &base,
+        json!({"mock_scenario": "transient_then_ok", "mock_fail_count": 1}),
+    );
 
-    let request = ChatRequest::new("mock-model", vec![ChatMessage::user("hello")]);
+    let response = client
+        .chat_completions(&request(), &LlmCallContext::default())
+        .await
+        .unwrap_or_else(|err| panic!("the call should have been retried: {err}"));
+    assert_eq!(response.tool_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn a_client_error_is_not_retried() {
+    let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
+    let client = client(&base, json!({"mock_scenario": "context_overflow"}));
+
     let error = client
-        .chat_completions(&request)
+        .chat_completions(&request(), &LlmCallContext::default())
         .await
         .expect_err("a context overflow must not look like a success");
     match error {
-        strix_llm::ClientError::Status { status, message } => {
-            assert_eq!(status, 400);
+        ClientError::ContextOverflow { limit, message } => {
+            assert_eq!(limit, Some(32_768));
             assert!(message.contains("context size"), "message was {message}");
         }
         other => panic!("unexpected error: {other:?}"),
@@ -74,19 +100,213 @@ async fn context_overflow_is_reported_as_a_status_error() {
 }
 
 #[tokio::test]
-async fn server_error_is_reported_as_a_status_error() {
+async fn a_stalled_stream_fails_on_the_first_event_timeout() {
     let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
-    let response = reqwest::Client::new()
-        .post(format!("{base}/v1/chat/completions"))
-        .json(&json!({
-            "model": "mock-model",
-            "messages": [],
-            "mock_scenario": "server_error",
-        }))
-        .send()
+    let client = client(
+        &base,
+        json!({"mock_scenario": "slow_first_event", "mock_delay_ms": 5_000}),
+    );
+
+    let error = client
+        .chat_completions_streamed(&request())
         .await
-        .unwrap();
-    assert_eq!(response.status(), 500);
+        .expect_err("a stalled stream must not succeed");
+    assert!(
+        matches!(error, ClientError::Stream(_)),
+        "unexpected error: {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_streamed_call_is_assembled_into_a_response() {
+    let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
+    let client = client(&base, json!({}));
+
+    let response = client
+        .chat_completions_streamed(&request())
+        .await
+        .unwrap_or_else(|err| panic!("the stream failed: {err}"));
+    assert_eq!(response.tool_calls().len(), 1);
+    assert_eq!(response.tool_calls()[0].name(), "think");
+    assert_eq!(
+        response.choices[0].finish_reason.as_deref(),
+        Some("tool_calls")
+    );
+}
+
+#[tokio::test]
+async fn every_call_is_recorded_in_the_request_log() {
+    let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
+    let client = client(&base, json!({}));
+
+    let events: Arc<Mutex<Vec<LlmRequestEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    client
+        .events()
+        .register(Arc::new(move |event: &LlmRequestEvent| {
+            if let Ok(mut guard) = sink_events.lock() {
+                guard.push(event.clone());
+            }
+        }));
+
+    let context = LlmCallContext {
+        agent_id: Some("agent-1".to_owned()),
+        agent_name: Some("Root Agent".to_owned()),
+        retry_attempt: 0,
+    };
+    client
+        .chat_completions(&request(), &context)
+        .await
+        .unwrap_or_else(|err| panic!("call failed: {err}"));
+
+    let recorded = events.lock().map(|guard| guard.clone()).unwrap_or_default();
+    assert_eq!(recorded.len(), 1);
+    let event = &recorded[0];
+    assert_eq!(event.route, "local");
+    assert_eq!(event.provider, "llama.cpp");
+    assert_eq!(event.status_code, Some(200));
+    assert_eq!(event.agent_id.as_deref(), Some("agent-1"));
+    assert_eq!(event.agent_name.as_deref(), Some("Root Agent"));
+    assert_eq!(event.finish_reason.as_deref(), Some("tool_calls"));
+    assert!(event.duration_ms < 60_000);
+}
+
+#[tokio::test]
+async fn a_retried_call_produces_one_event_per_attempt() {
+    let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
+    let client = client(
+        &base,
+        json!({"mock_scenario": "transient_then_ok", "mock_fail_count": 1}),
+    );
+
+    let events: Arc<Mutex<Vec<LlmRequestEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    client
+        .events()
+        .register(Arc::new(move |event: &LlmRequestEvent| {
+            if let Ok(mut guard) = sink_events.lock() {
+                guard.push(event.clone());
+            }
+        }));
+
+    client
+        .chat_completions(&request(), &LlmCallContext::default())
+        .await
+        .unwrap_or_else(|err| panic!("call failed: {err}"));
+
+    let recorded = events.lock().map(|guard| guard.clone()).unwrap_or_default();
+    assert_eq!(recorded.len(), 2, "one event per attempt");
+    assert_eq!(recorded[0].retry_attempt, 0);
+    assert_eq!(recorded[1].retry_attempt, 1);
+}
+
+#[tokio::test]
+async fn the_tokenizer_counts_the_tokens_of_a_text() {
+    let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
+    let client = client(&base, json!({}));
+
+    let count = client.count_tokens("hello world").await;
+    assert!(count > 0, "the server tokenizer returned {count}");
+}
+
+#[tokio::test]
+async fn the_tokenizer_falls_back_to_an_estimate() {
+    // No server: the estimate must keep the budget check conservative.
+    let client = client("http://127.0.0.1:1/v1", json!({}));
+    let count = client.count_tokens(&"a".repeat(350)).await;
+    assert!(count >= 100, "the estimate returned {count}");
+}
+
+#[tokio::test]
+async fn preflight_reports_the_server_state() {
+    let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
+    let client = client(&base, json!({}));
+
+    let report = preflight::check(&client).await;
+
+    assert!(report.healthy);
+    assert!(report.model_available);
+    assert_eq!(report.context_window, Some(32_768));
+    assert!(report.is_ready());
+}
+
+#[tokio::test]
+async fn preflight_reports_an_unreachable_server() {
+    let client = client("http://127.0.0.1:1/v1", json!({}));
+    let report = preflight::check(&client).await;
+
+    assert!(!report.healthy);
+    assert!(!report.is_ready());
+    assert!(!report.warnings.is_empty());
+}
+
+#[tokio::test]
+async fn a_blank_tool_call_id_is_synthesized() {
+    let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
+    let client = client(&base, json!({"mock_scenario": "tool_call_empty_id"}));
+
+    let response = client
+        .chat_completions(&request(), &LlmCallContext::default())
+        .await
+        .unwrap_or_else(|err| panic!("call failed: {err}"));
+
+    let calls = response.tool_calls();
+    assert_eq!(calls[0].id, "", "the server sent a blank id");
+    let (cleaned, report) = strix_llm::sanitize_calls(
+        calls,
+        ToolCallIdMode::Synthesize,
+        std::collections::HashSet::new(),
+        8,
+    );
+    assert_eq!(report.rewritten_ids, 1);
+    assert!(cleaned[0].id.starts_with("call_"));
+}
+
+#[tokio::test]
+async fn duplicate_tool_call_ids_are_renumbered() {
+    let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
+    let client = client(&base, json!({"mock_scenario": "tool_call_duplicate_ids"}));
+
+    let response = client
+        .chat_completions(&request(), &LlmCallContext::default())
+        .await
+        .unwrap_or_else(|err| panic!("call failed: {err}"));
+
+    let calls = response.tool_calls();
+    assert_eq!(calls.len(), 2);
+    let (cleaned, report) = strix_llm::sanitize_calls(
+        calls,
+        ToolCallIdMode::Synthesize,
+        std::collections::HashSet::new(),
+        8,
+    );
+    assert_eq!(report.rewritten_ids, 1);
+    assert_ne!(cleaned[0].id, cleaned[1].id);
+}
+
+#[tokio::test]
+async fn truncated_arguments_are_repaired() {
+    let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
+    let client = client(
+        &base,
+        json!({"mock_scenario": "tool_call_truncated_arguments"}),
+    );
+
+    let response = client
+        .chat_completions(&request(), &LlmCallContext::default())
+        .await
+        .unwrap_or_else(|err| panic!("call failed: {err}"));
+
+    let calls = response.tool_calls();
+    assert!(serde_json::from_str::<Value>(calls[0].arguments()).is_err());
+    let (cleaned, report) = strix_llm::sanitize_calls(
+        calls,
+        ToolCallIdMode::Synthesize,
+        std::collections::HashSet::new(),
+        8,
+    );
+    assert_eq!(report.repaired_arguments, 1);
+    assert!(serde_json::from_str::<Value>(cleaned[0].arguments()).is_ok());
 }
 
 #[tokio::test]
@@ -120,19 +340,23 @@ async fn request_body_omits_cloud_provider_features() {
 }
 
 #[tokio::test]
-async fn empty_tool_call_id_survives_deserialization() {
+async fn the_tokenizer_endpoint_is_used_when_available() {
     let (base, _handle) = strix_mock_llm::serve_ephemeral("mock-model").await.unwrap();
-    let response = reqwest::Client::new()
-        .post(format!("{base}/v1/chat/completions"))
-        .json(&json!({
-            "model": "mock-model",
-            "messages": [],
-            "mock_scenario": "tool_call_empty_id",
-        }))
-        .send()
-        .await
-        .unwrap();
-    let parsed: strix_llm::ChatResponse = response.json().await.unwrap();
-    assert_eq!(parsed.tool_calls().len(), 1);
-    assert_eq!(parsed.tool_calls()[0].id, "");
+    let http = reqwest::Client::new();
+    let settings = ProviderSettings {
+        api_base: format!("{base}/v1"),
+        model: "mock-model".to_owned(),
+        ..ProviderSettings::default()
+    };
+    let count = tokenize::count_tokens(
+        &http,
+        strix_llm::Provider::LlamaCpp,
+        &settings,
+        &settings.api_base,
+        "hello world",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap_or_else(|err| panic!("tokenizer failed: {err}"));
+    assert!(count > 0);
 }

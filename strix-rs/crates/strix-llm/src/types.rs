@@ -168,6 +168,11 @@ pub struct ChatResponse {
     /// Token accounting.
     #[serde(default)]
     pub usage: Usage,
+    /// Reasoning text the model emitted alongside the answer, when the server
+    /// exposes a reasoning channel (`vLLM --reasoning-parser`, thinking models).
+    /// It is kept for inspection and accounting, never fed back as content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
 }
 
 /// One choice of a chat-completions response.
@@ -185,6 +190,12 @@ impl ChatResponse {
     #[must_use]
     pub fn first_choice(&self) -> Option<&ChatChoice> {
         self.choices.first()
+    }
+
+    /// The reasoning text of the first choice, when the server reported one.
+    #[must_use]
+    pub fn reasoning(&self) -> Option<&str> {
+        self.reasoning.as_deref()
     }
 
     /// The tool calls of the first choice.

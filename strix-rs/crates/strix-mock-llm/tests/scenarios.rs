@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use strix_mock_llm::{serve_ephemeral, Scenario};
+use strix_mock_llm::{serve_ephemeral, serve_ephemeral_kind, Scenario, ServerKind};
 
 async fn post(base: &str, body: Value) -> reqwest::Response {
     reqwest::Client::new()
@@ -282,4 +282,122 @@ async fn requests_are_recorded_for_inspection() {
     .await;
     let body = response.json::<Value>().await.unwrap();
     assert_eq!(body["id"], "chatcmpl-mock-2");
+}
+
+#[tokio::test]
+async fn vllm_serves_version_and_a_context_aware_model_list() {
+    let (base, _handle) = serve_ephemeral_kind("mock-model", ServerKind::Vllm)
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+
+    let version = client
+        .get(format!("{base}/version"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(version["version"], "0.0.0-mock");
+
+    let models = client
+        .get(format!("{base}/v1/models"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(models["data"][0]["max_model_len"], 32_768);
+}
+
+#[tokio::test]
+async fn vllm_does_not_serve_props_and_llama_does_not_serve_version() {
+    let (vllm, _vllm_handle) = serve_ephemeral_kind("mock-model", ServerKind::Vllm)
+        .await
+        .unwrap();
+    let (llama, _llama_handle) = serve_ephemeral("mock-model").await.unwrap();
+    let client = reqwest::Client::new();
+
+    assert_eq!(
+        client
+            .get(format!("{vllm}/v1/props"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(
+        client
+            .get(format!("{llama}/version"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+}
+
+#[tokio::test]
+async fn vllm_tokenize_reads_prompt_and_returns_count() {
+    let (base, _handle) = serve_ephemeral_kind("mock-model", ServerKind::Vllm)
+        .await
+        .unwrap();
+    let response = reqwest::Client::new()
+        .post(format!("{base}/tokenize"))
+        .json(&json!({"model": "mock-model", "prompt": "hello world"}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(response["count"], 3);
+    assert_eq!(response["max_model_len"], 32_768);
+}
+
+#[tokio::test]
+async fn vllm_stream_usage_is_sent_only_when_asked() {
+    let (base, _handle) = serve_ephemeral_kind("mock-model", ServerKind::Vllm)
+        .await
+        .unwrap();
+
+    let without = post(
+        &base,
+        json!({
+            "model": "mock-model",
+            "messages": [],
+            "stream": true,
+        }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    assert!(!without.contains("\"usage\""), "{without}");
+
+    let with = post(
+        &base,
+        json!({
+            "model": "mock-model",
+            "messages": [],
+            "stream": true,
+            "stream_options": {"include_usage": true},
+        }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    assert!(with.contains("\"usage\""), "{with}");
+}
+
+#[tokio::test]
+async fn the_reasoning_scenario_round_trips_through_the_parser() {
+    assert_eq!(
+        Scenario::parse("reasoning_then_tool_call"),
+        Some(Scenario::ReasoningThenToolCall)
+    );
 }

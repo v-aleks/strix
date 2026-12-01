@@ -121,3 +121,22 @@ A low sampling temperature (roughly 0.2–0.6, depending on the family) also mea
 <Warning>
 Even correctly configured, small models (< ~30B) emit malformed or text-form tool calls far more often than frontier models. Prefer a capable model for reliable agentic behavior.
 </Warning>
+
+## Rust-движок (`strix-rs`)
+
+Параллельный Rust-порт Strix не использует LiteLLM и поддерживает ровно два
+локальных сервера — `llama.cpp` (`llama-server`) и `vLLM` (`vllm serve`).
+Вид провайдера определяется пробами `/props` и `/version` или задаётся явно:
+
+```bash
+export STRIX_LLM="qwen3-coder-30b"
+export STRIX_LLM_PROVIDER="auto"                 # auto | llama_cpp | vllm
+export LLM_API_BASE="http://127.0.0.1:8080/v1"   # vLLM по умолчанию :8000
+strix doctor                                     # проверка перед сканом
+```
+
+Контекстное окно, форма токенизатора, `usage` в стриме и `reasoning_content`
+различаются между серверами и обрабатываются движком автоматически. Настройка
+серверов (`--jinja`, `--enable-auto-tool-choice`, `--tool-call-parser`) остаётся
+за вами; подробности и диагностика — в
+[`strix-rs/PROVIDERS.md`](https://github.com/usestrix/strix/blob/main/strix-rs/PROVIDERS.md).

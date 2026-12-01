@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "OpenAI-compatible chat-completions client for a single local llama.cpp provider"
+description = "OpenAI-compatible chat-completions client for local llama.cpp and vLLM providers"
 
 [dependencies]
 serde = { workspace = true }
