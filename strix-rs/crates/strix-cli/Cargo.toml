@@ -22,8 +22,8 @@ strix-agent = { workspace = true }
 strix-config = { workspace = true }
 strix-llm = { workspace = true }
 strix-report = { workspace = true }
-strix-runtime = { workspace = true }
 strix-tools = { workspace = true }
+strix-runtime = { workspace = true }
 strix-tui = { workspace = true }
 
 [lints]

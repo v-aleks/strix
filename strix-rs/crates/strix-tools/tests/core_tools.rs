@@ -169,3 +169,40 @@ async fn a_large_result_is_bounded_before_it_enters_history() {
     assert!(response.content.contains("truncated"));
     assert!(response.content.len() < 2_000);
 }
+
+#[tokio::test]
+async fn every_implemented_tool_matches_the_python_schema() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../strix-contracts/tests/fixtures/golden/tool-schemas.json"
+    );
+    let raw = std::fs::read_to_string(path).expect("the golden fixture must exist");
+    let fixture: Value = serde_json::from_str(&raw).expect("the fixture must be JSON");
+    let registry = registry();
+    let schemas = registry.schemas();
+    let by_name: std::collections::BTreeMap<&str, &Value> = schemas
+        .iter()
+        .map(|tool| (tool["function"]["name"].as_str().unwrap_or_default(), tool))
+        .collect();
+
+    let mut checked = 0;
+    for tool in fixture["tools"].as_array().expect("tools") {
+        let name = tool["name"].as_str().unwrap_or_default();
+        let Some(actual) = by_name.get(name) else {
+            continue;
+        };
+        assert_eq!(actual["function"]["name"], tool["name"], "{name}");
+        assert_eq!(
+            actual["function"]["description"], tool["description"],
+            "{name}"
+        );
+        assert_eq!(
+            actual["function"]["parameters"], tool["parameters"],
+            "{name}"
+        );
+        checked += 1;
+    }
+    // think + 18 stateful tools are implemented from the fixture.
+    assert_eq!(checked, 19, "schemas checked: {checked}");
+    assert_eq!(registry.names().len(), 21, "21 tools are registered");
+}

@@ -12,6 +12,7 @@ use clap::{Parser, Subcommand};
 use strix_agent::{system_prompt, Agent, AgentConfig, AgentEvent, SessionStore};
 use strix_config::Settings;
 use strix_llm::{preflight, ChatMessage, Client};
+use strix_report::{ReportState, ReportToolset};
 use strix_runtime::{caido, Sandbox, SandboxConfig};
 use strix_tools::ToolRegistry;
 
@@ -75,6 +76,9 @@ enum Command {
         /// Resume an existing session id created in --session.
         #[arg(long, value_name = "ID")]
         resume: Option<String>,
+        /// Directory for report artifacts (default `strix_runs/<run-id>`).
+        #[arg(long, value_name = "PATH")]
+        run_dir: Option<PathBuf>,
         /// Load a dotenv-style file before reading the environment.
         #[arg(long, value_name = "PATH")]
         env_file: Option<PathBuf>,
@@ -98,6 +102,7 @@ fn main() -> ExitCode {
             caido,
             session,
             resume,
+            run_dir,
             env_file,
         }) => run_agent(
             &AgentArgs {
@@ -113,6 +118,7 @@ fn main() -> ExitCode {
                 caido,
                 session,
                 resume,
+                run_dir,
             },
             env_file.as_deref(),
         ),
@@ -142,6 +148,7 @@ struct AgentArgs {
     caido: bool,
     session: Option<PathBuf>,
     resume: Option<String>,
+    run_dir: Option<PathBuf>,
 }
 
 fn run_doctor(json: bool, env_file: Option<&Path>) -> ExitCode {
@@ -357,6 +364,22 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         sandbox = Some(started);
     }
 
+    let report_dir = args
+        .run_dir
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("strix_runs").join(&run_id));
+    let mut report_state = ReportState::new(&run_id, report_dir.clone());
+    report_state.set_targets(serde_json::json!([{
+        "target": args.target.clone().unwrap_or_else(|| "agent-run".to_owned()),
+        "type": "url",
+    }]));
+    report_state.set_scan_mode("quick");
+    report_state.set_scope_mode("auto");
+    let report_toolset = ReportToolset::new(report_state);
+    let report_state = report_toolset.state();
+    let mut registry = registry.unwrap_or_else(ToolRegistry::core);
+    report_toolset.register_into(&mut registry);
+
     let mut agent = Agent::new(client, settings, config);
     if let Some(messages) = resumed {
         agent = agent.with_messages(messages);
@@ -364,9 +387,7 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
     if let Some((store, id)) = persisted {
         agent = agent.with_session(store, id);
     }
-    if let Some(registry) = registry {
-        agent = agent.with_registry(registry);
-    }
+    agent = agent.with_registry(registry);
     let json = args.json;
     let sink = move |event: &AgentEvent| {
         if json {
@@ -396,6 +417,17 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
 
     let outcome = runtime.block_on(agent.run(ChatMessage::user(input), &sink));
 
+    if let Ok(mut state) = report_state.lock() {
+        state.set_llm_usage(
+            outcome.usage.prompt_tokens,
+            outcome.usage.completion_tokens,
+            u64::from(outcome.turns),
+        );
+        if let Err(error) = state.save(outcome.stop.is_clean()) {
+            eprintln!("warning: could not write report artifacts: {error}");
+        }
+    }
+
     if let Some(sandbox) = sandbox.as_ref() {
         if let Err(error) = runtime.block_on(sandbox.stop()) {
             eprintln!("warning: could not remove the sandbox container: {error}");
@@ -415,6 +447,7 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
                 "container": sandbox.name(),
                 "workspace": sandbox.host_workspace().display().to_string(),
             })),
+            "report_dir": report_dir.display().to_string(),
         });
         match serde_json::to_string_pretty(&payload) {
             Ok(text) => println!("{text}"),
@@ -433,6 +466,7 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         if let Some(id) = session_id.as_deref() {
             println!("session: {id}");
         }
+        println!("reports: {}", report_dir.display());
         if let Some(error) = &outcome.error {
             eprintln!("error: {error}");
         }

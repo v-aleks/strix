@@ -91,12 +91,14 @@ impl ToolRegistry {
     /// Build the core registry: `think`, `finish_scan`, `wait_for_user`.
     #[must_use]
     pub fn core() -> Self {
+        let mut tools: Vec<Arc<dyn Tool>> = vec![
+            Arc::new(ThinkTool::new()),
+            Arc::new(FinishScanTool::new()),
+            Arc::new(WaitForUserTool::new()),
+        ];
+        tools.extend(crate::state::stateful_tools());
         Self {
-            tools: vec![
-                Arc::new(ThinkTool::new()),
-                Arc::new(FinishScanTool::new()),
-                Arc::new(WaitForUserTool::new()),
-            ],
+            tools,
             limits: OutputLimits::default(),
         }
     }

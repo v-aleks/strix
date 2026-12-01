@@ -521,11 +521,7 @@ impl Agent {
             ));
         };
 
-        let missing: Vec<&str> = spec
-            .required()
-            .into_iter()
-            .filter(|field| !args.contains_key(*field) || args[*field].is_null())
-            .collect();
+        let missing = missing_required_arguments(spec, &args);
         if !missing.is_empty() {
             return ToolResponse::error(format!(
                 "{}: missing required argument(s): {}. Re-issue the call with every required field.",
@@ -565,6 +561,23 @@ impl Agent {
     }
 }
 
+fn missing_required_arguments<'a>(
+    spec: &'a strix_tools::ToolSpec,
+    args: &serde_json::Map<String, Value>,
+) -> Vec<&'a str> {
+    spec.required()
+        .into_iter()
+        .filter(|field| {
+            args.get(*field).map_or(true, |value| {
+                value.is_null()
+                    && !spec
+                        .argument_schema(field)
+                        .is_some_and(strix_tools::coerce::allows_null)
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
@@ -578,6 +591,51 @@ mod tests {
         assert!(!StopReason::EmptyResponse.is_clean());
         assert!(!StopReason::MaxTurns.is_clean());
         assert!(!StopReason::ProviderError.is_clean());
+    }
+
+    #[test]
+    fn a_nullable_required_argument_may_be_null() {
+        let spec = strix_tools::ToolSpec::new(
+            "list_todos",
+            "test",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "status": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                    "priority": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+                },
+                "required": ["status", "priority"]
+            }),
+        );
+        let args = serde_json::json!({"status": null, "priority": null});
+        let Value::Object(args) = args else {
+            panic!("an object");
+        };
+        assert!(missing_required_arguments(&spec, &args).is_empty());
+
+        let missing = serde_json::json!({});
+        let Value::Object(missing) = missing else {
+            panic!("an object");
+        };
+        let missing = missing_required_arguments(&spec, &missing);
+        assert_eq!(missing.len(), 2);
+    }
+
+    #[test]
+    fn a_required_non_nullable_argument_may_not_be_null() {
+        let spec = strix_tools::ToolSpec::new(
+            "create_todo",
+            "test",
+            serde_json::json!({
+                "type": "object",
+                "properties": {"todos": {"type": "string"}},
+                "required": ["todos"]
+            }),
+        );
+        let Value::Object(args) = serde_json::json!({"todos": null}) else {
+            panic!("an object");
+        };
+        assert_eq!(missing_required_arguments(&spec, &args), vec!["todos"]);
     }
 
     #[test]

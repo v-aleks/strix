@@ -247,6 +247,7 @@ LiteLLM в порту **нет**. Это главное архитектурно
 | `STRIX_HOST_GATEWAY` | имя хоста для контейнера | `host.docker.internal` |
 | `STRIX_CAIDO_COMMAND` | команда запуска Caido внутри песочницы | — |
 | `STRIX_HOST_UID` / `STRIX_HOST_GID` | uid/gid хоста для артефактов | — |
+| `STRIX_SKILLS_DIR` | каталог markdown-паков навыков для `load_skill` | автопоиск `strix/skills` |
 | `STRIX_MAX_CONTEXT_IMAGES` | максимум изображений в контексте | `3` |
 | `STRIX_DEDUPE_ENABLED` | LLM-дедупликация находок | `true` |
 | `STRIX_TELEMETRY` | телеметрия | `false` |
@@ -302,6 +303,30 @@ strix_runs/<run-name>/
   заданы.
 
 Эталонные примеры — в `strix-rs/crates/strix-contracts/tests/fixtures/golden/`.
+
+### 4.1 Реализация в Rust
+
+`strix-report` пишет артефакты без вызова Python:
+
+| Модуль | Артефакт |
+|---|---|
+| `state.rs` | находки, `vuln-NNNN`, `run.json`, порядок записи |
+| `writer.rs` | `vulnerabilities/*.md`, `vulnerabilities.json`, `vulnerabilities.csv`, `run.json`, executive-отчёт |
+| `sarif.rs` | `findings.sarif` 2.1.0 (правила, отпечатки, fixes, покрытие) |
+| `coverage.rs` | `coverage.json` (ledger, gaps, completeness) |
+
+Report-инструменты: `create_vulnerability_report`, `create_dependency_report`,
+`update_vulnerability_report`, `delete_vulnerability_report`, `list_reports`,
+`get_report`. Они пишут артефакты после каждого изменения, считают CVSS 3.1,
+сбрасывают зависимые поля при ревизии, откатывают удаление при ошибке записи и
+дедуплицируют по нормализованному title + target (без LLM-вызова).
+
+Golden-тест `strix-report/tests/golden_reports.rs` пересобирает все 20
+сценариев теми же входами, что Python-экспортёр, нормализует timestamps и
+`run_id` по правилам `scripts/export_golden_fixtures.py` и сравнивает JSON как
+Value, CSV и markdown как текст. Совпадение — **20/20**. `STRIX_VERSION`
+зафиксирован как `1.7.1`, потому что это значение попадает в
+`tool.driver.version` SARIF.
 
 ---
 
@@ -480,13 +505,39 @@ Rust-цикл не использует SDK `openai-agents`. Один ход:
 3. гигиена вызовов: пустой/дублирующийся `id`, обрезанные аргументы, лимит
    вызовов; обрезанный вызов **не исполняется**, модель получает отказ; при
    сериализации истории каждый вызов несёт обязательное `"type": "function"`;
-4. приведение аргументов к схеме, проверка обязательных полей, исполнение;
+4. приведение аргументов к схеме, проверка обязательных полей (`null` допустим,
+   если схема объявляет его для поля), исполнение;
 5. ошибка инструмента возвращается модели как результат, ход продолжается;
 6. `finish_scan` завершает скан, `wait_for_user` паркует интерактивный запуск.
 
-Остановки: `Completed`, `ScanFinished`, `WaitForUser`, `MaxTurns`,
-`BudgetExhausted`, `ProviderError`, `EmptyResponse`. Пауза/резерв бюджета,
-сессии, компакция контекста и граф агентов появятся в фазах 5 и позже.
+### 11.1 Реализованные инструменты
+
+| Группа | Инструменты |
+|---|---|
+| Ядро | `think`, `finish_scan`, `wait_for_user` |
+| Песочница | `exec_command` (регистрируется при `--sandbox`) |
+| Навыки | `load_skill` |
+| Планирование | `create_todo`, `list_todos`, `update_todo`, `mark_todo_done`, `mark_todo_pending`, `delete_todo` |
+| Заметки | `create_note`, `list_notes`, `get_note`, `update_note`, `delete_note` |
+| Покрытие | `record_coverage`, `update_coverage`, `list_coverage` |
+| Threat model | `get_threat_model`, `save_threat_model`, `amend_threat_model` |
+
+Итого 21 базовый инструмент (22 с `exec_command`). Состояние (todo, заметки,
+покрытие, threat model) изолировано на агента и не разделяется между
+экземплярами реестра. Схемы 19 профильных инструментов берутся из
+golden-фикстуры `tool-schemas.json` дословно; CI-тест сверяет каждого из них.
+Оставшиеся группы — отчёты о находках, HTTP/Caido, MCP и граф агентов —
+появляются с фазами 7–8 и графом.
+
+### 11.2 Навыки
+
+`load_skill` читает markdown-паки из `STRIX_SKILLS_DIR` (по умолчанию
+автопоиск `strix/skills` вверх от текущего каталога), находит файл по имени
+без учёта регистра, отдаёт не более 5 навыков и 50 000 символов за вызов.
+
+Остановки цикла: `Completed`, `ScanFinished`, `WaitForUser`, `MaxTurns`,
+`BudgetExhausted`, `ProviderError`, `EmptyResponse`. Сессии и компакция
+реализованы (см. §9); пауза/резерв бюджета и граф агентов — впереди.
 
 `strix agent` — диагностическая команда этого слоя; полноценный CLI скана
 приходит с фазой 9.

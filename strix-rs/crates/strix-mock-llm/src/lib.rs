@@ -83,6 +83,8 @@ pub enum Scenario {
     /// First turn calls `exec_command` (writes artifacts to `/workspace`), the
     /// next answers with text. Used by the sandbox acceptance test.
     ExecCommandThenText,
+    /// First turn files a vulnerability report, the next answers with text.
+    ReportThenText,
 }
 
 impl Scenario {
@@ -112,6 +114,7 @@ impl Scenario {
             "empty_response" => Some(Self::EmptyResponse),
             "overflow_then_ok" => Some(Self::OverflowThenOk),
             "exec_command_then_text" => Some(Self::ExecCommandThenText),
+            "report_then_text" => Some(Self::ReportThenText),
             _ => None,
         }
     }
@@ -141,6 +144,7 @@ impl Scenario {
             Self::EmptyResponse => "empty_response",
             Self::OverflowThenOk => "overflow_then_ok",
             Self::ExecCommandThenText => "exec_command_then_text",
+            Self::ReportThenText => "report_then_text",
         }
     }
 
@@ -169,6 +173,7 @@ impl Scenario {
             Self::EmptyResponse,
             Self::OverflowThenOk,
             Self::ExecCommandThenText,
+            Self::ReportThenText,
         ]
     }
 }
@@ -506,7 +511,10 @@ async fn chat_completions(
     let scenario = match scenario {
         Scenario::ToolThenText if turn % 2 == 1 => Scenario::ToolCallOk,
         Scenario::ExecCommandThenText if turn % 2 == 1 => Scenario::ExecCommandThenText,
-        Scenario::ToolThenText | Scenario::ExecCommandThenText => Scenario::TextOnly,
+        Scenario::ReportThenText if turn % 2 == 1 => Scenario::ReportThenText,
+        Scenario::ToolThenText | Scenario::ExecCommandThenText | Scenario::ReportThenText => {
+            Scenario::TextOnly
+        }
         other => other,
     };
     let fail_count = body
@@ -681,6 +689,38 @@ fn tool_calls(scenario: Scenario) -> Vec<Value> {
                 "arguments": "{\"executive_summary\": \"Mock summary.\", \"methodology\": \"Mock methodology.\", \"technical_analysis\": \"Mock analysis.\", \"recommendations\": \"Mock recommendations.\"}"
             }
         })],
+        Scenario::ReportThenText => {
+            let arguments = json!({
+                "title": "SQL injection in login",
+                "description": "Input is concatenated into a query.",
+                "impact": "Authentication bypass.",
+                "target": "https://example.test/app",
+                "technical_analysis": "The login handler concatenates the username.",
+                "poc_description": "Send a quote in the username.",
+                "poc_script_code": "curl -d \"user=' OR 1=1 --\" https://example.test/login",
+                "remediation_steps": "Use parameterized queries.",
+                "evidence": "A 200 response with an admin session.",
+                "assumptions": "The target is in scope.",
+                "counterevidence": "No WAF was observed.",
+                "confidence": "high",
+                "severity_change_conditions": "Severity drops if the input is parameterized.",
+                "fix_effort": "medium",
+                "cwe": "CWE-89",
+                "cvss_breakdown": {
+                    "attack_vector": "N", "attack_complexity": "L",
+                    "privileges_required": "N", "user_interaction": "N",
+                    "scope": "U", "confidentiality": "H", "integrity": "H",
+                    "availability": "H"
+                }
+            })
+            .to_string();
+            vec![json!({
+                "index": 0,
+                "id": "call_report",
+                "type": "function",
+                "function": {"name": "create_vulnerability_report", "arguments": arguments}
+            })]
+        }
         _ => vec![json!({
             "index": 0,
             "id": "call_ok",

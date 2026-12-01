@@ -154,6 +154,44 @@ Rust-порт Strix развивается параллельно с Python-ре
   достаточно. Прежний redteam-файнтюн для цикла не подошёл (тратил весь
   output-бюджет на reasoning).
 
+### Added — Rust-движок, фаза 3 (инструменты: состояние и навыки)
+
+- **18 новых инструментов** поверх `think`/`finish_scan`/`wait_for_user`:
+  `load_skill`, шесть todo-инструментов, пять заметок, три покрытия и три
+  threat model; `sandbox_registry` добавляет `exec_command`.
+- **Схемы из golden-фикстуры**: `strix-tools/src/fixture.rs` встраивает
+  `tool-schemas.json` через `include_str!`, поэтому `description` и
+  `parameters` не могут разойтись с Python; тест сверяет 19 реализованных схем.
+- **Состояние на агента**: todo, заметки, покрытие и threat model живут в
+  общем `AgentToolsState` под мьютексом; реестр не делит их между экземплярами.
+- **`load_skill`** ищет markdown-паки по имени без учёта регистра в
+  `STRIX_SKILLS_DIR` или автопоиском `strix/skills`; лимит 5 навыков и 50 000
+  символов на вызов.
+- **Тесты**: 19 модульных тестов инструментов и 10 интеграционных, включая
+  сверку всех реализованных схем с фикстурой.
+
+### Added — Rust-движок, фаза 7 (артефакты и SARIF)
+
+- **`strix-report`** — порт артефактного слоя: находки с `vuln-NNNN`,
+  markdown-отчёты, `vulnerabilities.json`, `vulnerabilities.csv` (CRLF,
+  сортировка, экранирование CSV-формул), `run.json`, `coverage.json` и
+  executive-отчёт.
+- **SARIF 2.1.0** — правила по CWE/CVE/находке, CWE→STRIDE-теги,
+  `security-severity`, физические/логические/синтетические локации,
+  `partialFingerprints`, class-hash, `fixes`, результаты покрытия и invocation.
+- **Golden-приёмка** — `golden_reports.rs` пересобирает все 20 сценариев теми
+  же входами, что Python-экспортёр, нормализует timestamps/`run_id` и сравнивает
+  JSON, CSV и markdown: **20/20 совпадают**.
+- **Шесть report-инструментов** — `create_vulnerability_report`,
+  `create_dependency_report`, `update_vulnerability_report`,
+  `delete_vulnerability_report`, `list_reports`, `get_report`; CVSS 3.1,
+  валидация CVE/CWE/code locations, ревизия с зависимыми полями, откат удаления,
+  детерминированная дедупликация. Подключены к агенту и CLI (`--run-dir`).
+- **Учёт usage** — токены и число запросов попадают в `run.json`; стоимость
+  локальных провайдеров — 0.
+- **Тесты** — 7 модульных и 5 интеграционных тестов отчётов, включая golden
+  20/20; end-to-end CLI-прогон с mock-провайдером.
+
 ### Added — Rust-движок, фаза 5 (сессии и компакция)
 
 - **`strix-agent/src/sessions.rs`** — SQLite-хранилище
@@ -193,7 +231,7 @@ Rust-порт Strix развивается параллельно с Python-ре
   bind-mount и `.tool-output`, сеть контейнер→хост. CLI-прогон
   `strix agent --sandbox` записал артефакты на хост, подтвердил
   `http_proxy`/`HOST_GATEWAY` в контейнере и удалил его.
-- **`.env.example`** — 48 переменных окружения с секциями, значениями по
+- **`.env.example`** — 49 переменных окружения с секциями, значениями по
   умолчанию и комментариями; секретов не содержит.
 
 ### Changed

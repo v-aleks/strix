@@ -15,7 +15,7 @@
 | `strix-agent` | цикл агента, бюджет, сессии, компакция контекста |
 | `strix-tools` | реестр инструментов, JSON-схемы, приведение аргументов |
 | `strix-runtime` | песочница Docker, рабочая папка, управление Caido |
-| `strix-report` | находки, SARIF 2.1.0, покрытие, учёт токенов |
+| `strix-report` | находки, markdown/CSV/JSON, SARIF 2.1.0, покрытие (20/20 golden) |
 | `strix-tui` | backend протокола TUI версии 3 (Go-sidecar не меняется) |
 | `strix-cli` | точка входа CLI (`strix doctor`) |
 | `strix-mock-llm` | mock `llama.cpp`/`vLLM` со сценариями отказа |
@@ -59,6 +59,12 @@ cargo run -p strix-cli -- doctor                # проверка перед с
 cargo run -p strix-mock-llm -- --port 8080 --kind llama_cpp --model qwen3-coder-30b
 cargo run -p strix-mock-llm -- --port 8000 --kind vllm --model qwen3-coder-30b
 ```
+
+Доступно 21 базовый инструмент (todo, заметки, покрытие, threat model,
+`load_skill`, `think`, `finish_scan`, `wait_for_user`), шесть report-инструментов
+и `exec_command` в песочнице. Схемы сверяются с golden-фикстурой Python.
+Артефакты прогона пишутся в `strix_runs/<run-id>`; каталог можно задать
+`--run-dir`.
 
 Цикл агента против выбранного провайдера:
 

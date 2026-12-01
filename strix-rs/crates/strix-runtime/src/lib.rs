@@ -413,8 +413,17 @@ async fn ensure_image(docker: &Docker, image: &str) -> Result<(), SandboxError> 
 #[must_use]
 pub fn sandbox_registry(sandbox: Arc<Sandbox>) -> strix_tools::ToolRegistry {
     let mut registry = strix_tools::ToolRegistry::core();
-    registry.register(Arc::new(ExecCommandTool::new(sandbox)));
+    register_exec_tool(&mut registry, sandbox);
     registry
+}
+
+/// Add `exec_command` to an existing registry.
+pub fn register_exec_tool(registry: &mut strix_tools::ToolRegistry, sandbox: Arc<Sandbox>) {
+    let workspace = sandbox.config().container_workspace.clone();
+    let proxy = sandbox.config().proxy_url.clone();
+    registry.register(Arc::new(ExecCommandTool::with_context(
+        sandbox, workspace, proxy,
+    )));
 }
 
 #[cfg(test)]
