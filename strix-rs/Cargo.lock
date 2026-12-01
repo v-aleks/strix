@@ -1646,10 +1646,14 @@ dependencies = [
 name = "strix-runtime"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "bollard",
+ "futures-util",
  "reqwest",
  "serde",
  "serde_json",
+ "strix-config",
+ "strix-tools",
  "thiserror",
  "tokio",
  "tracing",

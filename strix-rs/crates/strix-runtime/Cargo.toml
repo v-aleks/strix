@@ -14,6 +14,10 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 reqwest = { workspace = true }
 bollard = { workspace = true }
+futures-util = { workspace = true }
+async-trait = { workspace = true }
+strix-config = { workspace = true }
+strix-tools = { workspace = true }
 
 [lints]
 workspace = true

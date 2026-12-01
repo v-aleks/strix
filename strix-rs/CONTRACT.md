@@ -203,6 +203,8 @@ LiteLLM в порту **нет**. Это главное архитектурно
 
 ### 3.1 Сохраняются
 
+Полный список с значениями по умолчанию — в `strix-rs/.env.example`.
+
 | Переменная | Назначение | Значение по умолчанию |
 |---|---|---|
 | `STRIX_LLM` | имя модели на сервере | **обязательна** |
@@ -237,6 +239,14 @@ LiteLLM в порту **нет**. Это главное архитектурно
 | `STRIX_TOOL_OUTPUT_MAX_BYTES` | порог усечения по байтам | `51200` |
 | `STRIX_TLS_CA_BUNDLE` | PEM-бандл для HTTPS-эндпоинта с приватным CA | — |
 | `STRIX_IMAGE` | образ песочницы | `ghcr.io/usestrix/strix-sandbox:1.4.0` |
+| `STRIX_HOST_WORKSPACE` | хостовый каталог, монтируемый в `/workspace` | `strix_runs/<run>/workspace` |
+| `STRIX_SANDBOX_MEMORY_MB` | лимит памяти контейнера, МиБ | `4096` |
+| `STRIX_SANDBOX_CPUS` | лимит CPU, целых ядер | `2` |
+| `STRIX_SANDBOX_PIDS` | лимит процессов | `512` |
+| `STRIX_PROXY_URL` | прокси, экспортируемый в контейнер; пусто/`none` отключает | `http://127.0.0.1:48080` |
+| `STRIX_HOST_GATEWAY` | имя хоста для контейнера | `host.docker.internal` |
+| `STRIX_CAIDO_COMMAND` | команда запуска Caido внутри песочницы | — |
+| `STRIX_HOST_UID` / `STRIX_HOST_GID` | uid/gid хоста для артефактов | — |
 | `STRIX_MAX_CONTEXT_IMAGES` | максимум изображений в контексте | `3` |
 | `STRIX_DEDUPE_ENABLED` | LLM-дедупликация находок | `true` |
 | `STRIX_TELEMETRY` | телеметрия | `false` |
@@ -483,7 +493,46 @@ Rust-цикл не использует SDK `openai-agents`. Один ход:
 
 ---
 
-## 12. Что порт **не** переносит
+## 12. Рантайм и песочница
+
+Docker обязателен для сканирующего режима: `strix agent --sandbox` создаёт
+контейнер и без него не стартует. Контейнер:
+
+* образ `STRIX_IMAGE` (по умолчанию `ghcr.io/usestrix/strix-sandbox:1.4.0`),
+  команда `["tail","-f","/dev/null"]`, рабочая папка `/workspace`;
+* `cap_add = ["NET_ADMIN","NET_RAW"]`,
+  `extra_hosts = ["<host_gateway>:host-gateway"]`, bridge-сеть;
+* лимиты памяти/CPU/pids (`STRIX_SANDBOX_*`), лог `json-file` с ротацией
+  `max-size=10m`, `max-file=3`;
+* bind-mount `STRIX_HOST_WORKSPACE` → `/workspace` (по умолчанию
+  `strix_runs/<run>/workspace`), поэтому артефакты сразу видны на хосте;
+* переменные `http_proxy`/`https_proxy`/`ALL_PROXY` = `STRIX_PROXY_URL`
+  (по умолчанию `http://127.0.0.1:48080`), `NO_PROXY=localhost,127.0.0.1`,
+  `HOST_GATEWAY`, `STRIX_HOST_UID`/`STRIX_HOST_GID` при наличии.
+
+Инструмент `exec_command` выполняет `sh -lc <command>` через Docker exec,
+возвращает `exit_code`, `stdout`, `stderr`; таймаут 1–600 с (по умолчанию 120),
+`cwd` — только абсолютный путь. Ошибка команды — результат для модели, не
+падение хода.
+
+Caido: движок не угадывает CLI. `STRIX_CAIDO_COMMAND` задаёт команду запуска;
+`--caido` запускает её и ждёт HTTP-ответ на порту 48080 (любой статус), без
+команды — ошибка. Без `--caido` движок только предупреждает, что прокси не
+отвечает.
+
+Каталог сброса `/workspace/.tool-output` создаётся вместе с workspace.
+Приёмка выполнена на Docker 29.10.1 (`alpine:3.20`): lifecycle, capabilities
+`NET_ADMIN`/`NET_RAW`, `extra_hosts`, лимит памяти, bind-mount, сеть
+контейнер→хост и артефакты на хосте проверены; CLI-прогон подтвердил
+прокси-переменные и удаление контейнера. Тест включается через
+`STRIX_DOCKER_TESTS=1`.
+
+Ограничение: реальный трафик через Caido не проверялся — в тестовом образе нет
+Caido, а команда запуска задаётся `STRIX_CAIDO_COMMAND`.
+
+---
+
+## 13. Что порт **не** переносит
 
 * LiteLLM целиком: `model_cost`, `token_counter`, `completion_cost`,
   `get_llm_provider`, `validate_environment`, `drop_params`, `modify_params`,

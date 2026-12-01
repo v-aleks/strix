@@ -67,6 +67,10 @@ cargo run -p strix-cli -- agent --target example.com --max-turns 3
 cargo run -p strix-cli -- agent --prompt "Record one thought, then finish the scan" --json
 cargo run -p strix-cli -- agent --target example.com --session strix_runs/scan.db
 cargo run -p strix-cli -- agent --target example.com --session strix_runs/scan.db --resume rs-…
+cargo run -p strix-cli -- agent --target example.com --sandbox --caido   # Docker + STRIX_CAIDO_COMMAND
 ```
+
+Полный список переменных окружения — [`.env.example`](.env.example):
+`cp .env.example .env` и заполнить нужное.
 
 Подробности — [`PROVIDERS.md`](PROVIDERS.md).

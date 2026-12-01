@@ -244,6 +244,20 @@ pub struct RuntimeSettings {
     pub max_context_images: u32,
     /// Root of the workspace inside the container.
     pub workspace_root: String,
+    /// Host directory mounted at `workspace_root`; `None` picks a run directory.
+    pub host_workspace: Option<PathBuf>,
+    /// Container memory limit in MiB.
+    pub memory_limit_mb: u64,
+    /// Container CPU limit, in whole cores.
+    pub cpu_count: u32,
+    /// Container process limit.
+    pub pids_limit: i64,
+    /// Proxy URL exported to the container; an empty value disables it.
+    pub proxy_url: Option<String>,
+    /// Host name the container uses to reach the host.
+    pub host_gateway: String,
+    /// Optional command that starts Caido inside the sandbox.
+    pub caido_command: Option<String>,
 }
 
 impl Default for RuntimeSettings {
@@ -253,6 +267,13 @@ impl Default for RuntimeSettings {
             sandbox_required: true,
             max_context_images: 3,
             workspace_root: "/workspace".to_owned(),
+            host_workspace: None,
+            memory_limit_mb: 4_096,
+            cpu_count: 2,
+            pids_limit: 512,
+            proxy_url: Some("http://127.0.0.1:48080".to_owned()),
+            host_gateway: "host.docker.internal".to_owned(),
+            caido_command: None,
         }
     }
 }
@@ -430,6 +451,31 @@ impl Settings {
         }
         if let Some(value) = env_u32("STRIX_MAX_CONTEXT_IMAGES")? {
             settings.runtime.max_context_images = value;
+        }
+        if let Some(value) = env_text("STRIX_HOST_WORKSPACE") {
+            settings.runtime.host_workspace = Some(PathBuf::from(value));
+        }
+        if let Some(value) = env_u64("STRIX_SANDBOX_MEMORY_MB")? {
+            settings.runtime.memory_limit_mb = value;
+        }
+        if let Some(value) = env_u32("STRIX_SANDBOX_CPUS")? {
+            settings.runtime.cpu_count = value.max(1);
+        }
+        if let Some(value) = env_u64("STRIX_SANDBOX_PIDS")? {
+            settings.runtime.pids_limit = i64::try_from(value).unwrap_or(i64::MAX);
+        }
+        if let Ok(raw) = env::var("STRIX_PROXY_URL") {
+            let value = raw.trim();
+            // An empty value explicitly disables the proxy exported into the
+            // sandbox, which is useful for a sandbox used without Caido.
+            settings.runtime.proxy_url = (!value.is_empty() && !value.eq_ignore_ascii_case("none"))
+                .then(|| value.to_owned());
+        }
+        if let Some(value) = env_text("STRIX_HOST_GATEWAY") {
+            settings.runtime.host_gateway = value;
+        }
+        if let Some(value) = env_text("STRIX_CAIDO_COMMAND") {
+            settings.runtime.caido_command = Some(value);
         }
         if let Some(value) = env_text("STRIX_DEDUPE_ENABLED") {
             settings.dedupe_enabled = truthy(&value);

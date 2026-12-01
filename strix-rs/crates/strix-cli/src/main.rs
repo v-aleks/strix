@@ -6,11 +6,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use strix_agent::{system_prompt, Agent, AgentConfig, AgentEvent, SessionStore};
 use strix_config::Settings;
 use strix_llm::{preflight, ChatMessage, Client};
+use strix_runtime::{caido, Sandbox, SandboxConfig};
+use strix_tools::ToolRegistry;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -57,6 +60,15 @@ enum Command {
         /// Emit the final outcome as JSON instead of a transcript.
         #[arg(long)]
         json: bool,
+        /// Run the agent inside the Docker sandbox (requires Docker).
+        #[arg(long)]
+        sandbox: bool,
+        /// Host directory mounted at the sandbox workspace.
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<PathBuf>,
+        /// Start the `Caido` proxy inside the sandbox (needs `STRIX_CAIDO_COMMAND`).
+        #[arg(long)]
+        caido: bool,
         /// Persist the run to a `SQLite` session database.
         #[arg(long, value_name = "PATH")]
         session: Option<PathBuf>,
@@ -81,6 +93,9 @@ fn main() -> ExitCode {
             budget_tokens,
             interactive,
             json,
+            sandbox,
+            workspace,
+            caido,
             session,
             resume,
             env_file,
@@ -93,6 +108,9 @@ fn main() -> ExitCode {
                 budget_tokens,
                 interactive,
                 json,
+                sandbox,
+                workspace,
+                caido,
                 session,
                 resume,
             },
@@ -109,6 +127,8 @@ fn main() -> ExitCode {
 }
 
 /// Arguments of the `agent` command, kept out of the enum for readability.
+// A CLI argument bag naturally carries several independent switches.
+#[allow(clippy::struct_excessive_bools)]
 struct AgentArgs {
     prompt: Option<String>,
     target: Option<String>,
@@ -117,6 +137,9 @@ struct AgentArgs {
     budget_tokens: Option<u64>,
     interactive: bool,
     json: bool,
+    sandbox: bool,
+    workspace: Option<PathBuf>,
+    caido: bool,
     session: Option<PathBuf>,
     resume: Option<String>,
 }
@@ -272,12 +295,77 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let run_id = session_id.clone().unwrap_or_else(|| {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_millis());
+        format!("run-{stamp}")
+    });
+    let mut sandbox = None;
+    let mut registry: Option<ToolRegistry> = None;
+    if args.sandbox {
+        let mut sandbox_config = SandboxConfig::from_settings(&settings, &run_id);
+        if let Some(workspace) = args.workspace.as_ref() {
+            sandbox_config = sandbox_config.with_host_workspace(workspace.clone());
+        }
+        let started = match runtime.block_on(Sandbox::start(sandbox_config)) {
+            Ok(sandbox) => Arc::new(sandbox),
+            Err(error) => {
+                eprintln!("strix agent: cannot start the Docker sandbox: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if args.caido {
+            let Some(command) = settings.runtime.caido_command.as_deref() else {
+                eprintln!(
+                    "strix agent: --caido requires STRIX_CAIDO_COMMAND (for example                      \"caido start\")"
+                );
+                let _ = runtime.block_on(started.stop());
+                return ExitCode::FAILURE;
+            };
+            let status = runtime.block_on(caido::start(
+                started.as_ref(),
+                caido::DEFAULT_CAIDO_PORT,
+                command,
+                std::time::Duration::from_secs(30),
+            ));
+            match status {
+                Ok(status) => eprintln!("caido: {}", status.detail),
+                Err(error) => {
+                    eprintln!("strix agent: cannot start Caido: {error}");
+                    let _ = runtime.block_on(started.stop());
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            let status =
+                runtime.block_on(caido::status(started.as_ref(), caido::DEFAULT_CAIDO_PORT));
+            if !status.reachable {
+                eprintln!(
+                    "warning: the sandbox proxy is not reachable ({}); commands that honor \
+                     http_proxy will fail until Caido is started",
+                    status.detail
+                );
+            }
+        }
+        eprintln!(
+            "sandbox: {} (workspace {})",
+            started.name(),
+            started.host_workspace().display()
+        );
+        registry = Some(strix_runtime::sandbox_registry(Arc::clone(&started)));
+        sandbox = Some(started);
+    }
+
     let mut agent = Agent::new(client, settings, config);
     if let Some(messages) = resumed {
         agent = agent.with_messages(messages);
     }
     if let Some((store, id)) = persisted {
         agent = agent.with_session(store, id);
+    }
+    if let Some(registry) = registry {
+        agent = agent.with_registry(registry);
     }
     let json = args.json;
     let sink = move |event: &AgentEvent| {
@@ -308,6 +396,12 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
 
     let outcome = runtime.block_on(agent.run(ChatMessage::user(input), &sink));
 
+    if let Some(sandbox) = sandbox.as_ref() {
+        if let Err(error) = runtime.block_on(sandbox.stop()) {
+            eprintln!("warning: could not remove the sandbox container: {error}");
+        }
+    }
+
     if json {
         let payload = serde_json::json!({
             "stop": outcome.stop.as_str(),
@@ -317,6 +411,10 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
             "final_text": outcome.final_text,
             "error": outcome.error,
             "session": session_id,
+            "sandbox": sandbox.as_ref().map(|sandbox| serde_json::json!({
+                "container": sandbox.name(),
+                "workspace": sandbox.host_workspace().display().to_string(),
+            })),
         });
         match serde_json::to_string_pretty(&payload) {
             Ok(text) => println!("{text}"),

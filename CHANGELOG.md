@@ -172,6 +172,30 @@ Rust-порт Strix развивается параллельно с Python-ре
 - **Тесты:** 17 модульных тестов агента и 12 интеграционных, включая resume
   сессии, split-инвариант, компакцию перед ходом и повтор после overflow.
 
+### Added — Rust-движок, фаза 6 (рантайм и песочница)
+
+- **`strix-runtime`** — Docker-песочница на bollard: образ, контейнер
+  `tail -f /dev/null`, `NET_ADMIN`/`NET_RAW`, bridge, лимиты памяти/CPU/pids,
+  ротация `json-file`, bind-mount хостового workspace в `/workspace`,
+  переменные прокси/`HOST_GATEWAY`/`STRIX_HOST_UID`/`GID`.
+- **`exec_command`** — инструмент выполнения `sh -lc` внутри контейнера с
+  таймаутом, абсолютным `cwd` и ошибкой-результатом для модели.
+- **Caido** — проверка HTTP-доступности на 48080 и запуск по
+  `STRIX_CAIDO_COMMAND` с ожиданием готовности.
+- **CLI** — `strix agent --sandbox [--workspace PATH] [--caido]`; без Docker
+  демона команда завершается понятной ошибкой и кодом `1`.
+- **Конфигурация** — `STRIX_HOST_WORKSPACE`, `STRIX_SANDBOX_MEMORY_MB/CPUS/PIDS`,
+  `STRIX_PROXY_URL` (пусто отключает), `STRIX_HOST_GATEWAY`,
+  `STRIX_CAIDO_COMMAND`.
+- **Тесты** — 11 модульных тестов runtime и Docker-тест
+  (`STRIX_DOCKER_TESTS=1`). Живая приёмка выполнена на Docker 29.10.1 +
+  `alpine:3.20`: lifecycle, `NET_ADMIN`/`NET_RAW`, `extra_hosts`, лимит памяти,
+  bind-mount и `.tool-output`, сеть контейнер→хост. CLI-прогон
+  `strix agent --sandbox` записал артефакты на хост, подтвердил
+  `http_proxy`/`HOST_GATEWAY` в контейнере и удалил его.
+- **`.env.example`** — 48 переменных окружения с секциями, значениями по
+  умолчанию и комментариями; секретов не содержит.
+
 ### Changed
 
 - Ничего в поведении Python-движка не менялось: фазы 0–2 добавляют только

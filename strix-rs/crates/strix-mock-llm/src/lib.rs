@@ -80,6 +80,9 @@ pub enum Scenario {
     /// The first request fails with a context-overflow `400`, later ones answer
     /// with plain text: the agent must compact and retry.
     OverflowThenOk,
+    /// First turn calls `exec_command` (writes artifacts to `/workspace`), the
+    /// next answers with text. Used by the sandbox acceptance test.
+    ExecCommandThenText,
 }
 
 impl Scenario {
@@ -108,6 +111,7 @@ impl Scenario {
             "unknown_tool" => Some(Self::UnknownTool),
             "empty_response" => Some(Self::EmptyResponse),
             "overflow_then_ok" => Some(Self::OverflowThenOk),
+            "exec_command_then_text" => Some(Self::ExecCommandThenText),
             _ => None,
         }
     }
@@ -136,6 +140,7 @@ impl Scenario {
             Self::UnknownTool => "unknown_tool",
             Self::EmptyResponse => "empty_response",
             Self::OverflowThenOk => "overflow_then_ok",
+            Self::ExecCommandThenText => "exec_command_then_text",
         }
     }
 
@@ -163,6 +168,7 @@ impl Scenario {
             Self::UnknownTool,
             Self::EmptyResponse,
             Self::OverflowThenOk,
+            Self::ExecCommandThenText,
         ]
     }
 }
@@ -499,7 +505,8 @@ async fn chat_completions(
     let turn = state.state.next_turn().await;
     let scenario = match scenario {
         Scenario::ToolThenText if turn % 2 == 1 => Scenario::ToolCallOk,
-        Scenario::ToolThenText => Scenario::TextOnly,
+        Scenario::ExecCommandThenText if turn % 2 == 1 => Scenario::ExecCommandThenText,
+        Scenario::ToolThenText | Scenario::ExecCommandThenText => Scenario::TextOnly,
         other => other,
     };
     let fail_count = body
@@ -609,6 +616,16 @@ async fn chat_completions(
 fn tool_calls(scenario: Scenario) -> Vec<Value> {
     match scenario {
         Scenario::EmptyResponse | Scenario::OverflowThenOk => Vec::new(),
+        Scenario::ExecCommandThenText => {
+            let command = "printf 'phase6-inside' > /workspace/check.txt &&                            printf 'http_proxy=%s\\nHOST_GATEWAY=%s\\n' \"$http_proxy\"                            \"$HOST_GATEWAY\" > /workspace/env.txt && cat /workspace/check.txt";
+            let arguments = json!({"command": command}).to_string();
+            vec![json!({
+                "index": 0,
+                "id": "call_exec",
+                "type": "function",
+                "function": {"name": "exec_command", "arguments": arguments}
+            })]
+        }
         Scenario::ToolCallEmptyId => vec![json!({
             "index": 0,
             "id": "",
