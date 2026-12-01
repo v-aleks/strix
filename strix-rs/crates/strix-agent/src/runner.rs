@@ -1,0 +1,459 @@
+//! The agent loop: model → tool calls → tool results → model.
+//!
+//! The Python engine delegates this loop to `openai-agents`. The Rust port
+//! owns it. One run is a bounded sequence of turns: each turn asks the model for
+//! the next action, executes every tool call it requested, appends the results
+//! and continues until the model answers without calls, a terminal tool fires,
+//! the turn limit is reached or the token budget is exhausted.
+
+use std::collections::HashSet;
+
+use serde_json::Value;
+use strix_config::Settings;
+use strix_llm::tool_calls::{describe_malformed_arguments, MALFORMED_ARGUMENTS_KEY};
+use strix_llm::{sanitize_calls, ChatMessage, ChatRequest, Client, ToolCall, Usage};
+use strix_tools::{
+    coerce_arguments, is_query_tool, OutputLimits, Terminal, ToolContext, ToolRegistry,
+    ToolResponse,
+};
+
+use crate::budget::Budget;
+use crate::prompt::system_prompt;
+
+/// Why the loop stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The model answered without requesting a tool.
+    Completed,
+    /// `finish_scan` reported success.
+    ScanFinished,
+    /// `wait_for_user` parked the run.
+    WaitForUser,
+    /// The turn limit was reached.
+    MaxTurns,
+    /// The token budget was exhausted.
+    BudgetExhausted,
+    /// The provider call failed.
+    ProviderError,
+    /// The model produced neither text nor a tool call.
+    EmptyResponse,
+}
+
+impl StopReason {
+    /// The stable name used in CLI output and tests.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::ScanFinished => "scan_finished",
+            Self::WaitForUser => "wait_for_user",
+            Self::MaxTurns => "max_turns",
+            Self::BudgetExhausted => "budget_exhausted",
+            Self::ProviderError => "provider_error",
+            Self::EmptyResponse => "empty_response",
+        }
+    }
+
+    /// Whether the run ended without failing.
+    #[must_use]
+    pub fn is_clean(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::ScanFinished | Self::WaitForUser
+        )
+    }
+}
+
+/// Configuration for one agent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentConfig {
+    /// The system prompt.
+    pub system_prompt: String,
+    /// Maximum model turns.
+    pub max_turns: u32,
+    /// Maximum tokens for the whole run; `None` is unlimited.
+    pub max_budget_tokens: Option<u64>,
+    /// Whether a user is attached (enables `wait_for_user`).
+    pub interactive: bool,
+    /// Result bounds applied to every tool output.
+    pub output_limits: OutputLimits,
+}
+
+impl AgentConfig {
+    /// Build a configuration from the engine settings.
+    #[must_use]
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            system_prompt: system_prompt(false, None),
+            max_turns: settings.budget.max_turns,
+            max_budget_tokens: settings.budget.max_budget_tokens,
+            interactive: false,
+            output_limits: OutputLimits {
+                max_lines: usize::try_from(settings.context.tool_output_max_lines)
+                    .unwrap_or(usize::MAX),
+                max_bytes: usize::try_from(settings.context.tool_output_max_bytes)
+                    .unwrap_or(usize::MAX),
+            },
+        }
+    }
+
+    /// Override the system prompt.
+    #[must_use]
+    pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.system_prompt = prompt.into();
+        self
+    }
+
+    /// Override the turn limit.
+    #[must_use]
+    pub fn with_max_turns(mut self, max_turns: u32) -> Self {
+        self.max_turns = max_turns;
+        self
+    }
+
+    /// Override the token budget.
+    #[must_use]
+    pub fn with_budget(mut self, tokens: Option<u64>) -> Self {
+        self.max_budget_tokens = tokens;
+        self
+    }
+
+    /// Mark the run interactive.
+    #[must_use]
+    pub fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+}
+
+/// What the caller observes while the loop runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentEvent {
+    /// A new model turn started (zero-based).
+    TurnStarted(u32),
+    /// The model wrote plain text.
+    AssistantText(String),
+    /// The model requested a tool call.
+    ToolCall {
+        /// The tool name.
+        name: String,
+        /// The raw argument string.
+        arguments: String,
+    },
+    /// A tool produced a result.
+    ToolResult {
+        /// The tool name.
+        name: String,
+        /// Whether the call succeeded.
+        success: bool,
+        /// The model-facing content.
+        content: String,
+    },
+}
+
+/// A sink for [`AgentEvent`].
+pub type EventSink<'a> = &'a (dyn Fn(&AgentEvent) + Send + Sync);
+
+/// The result of one run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutcome {
+    /// Why the loop stopped.
+    pub stop: StopReason,
+    /// How many model turns ran.
+    pub turns: u32,
+    /// Token usage across the run.
+    pub usage: Usage,
+    /// Tokens accounted against the budget.
+    pub budget_used: u64,
+    /// The final assistant text or terminal tool result.
+    pub final_text: Option<String>,
+    /// The provider error, when the run stopped on one.
+    pub error: Option<String>,
+}
+
+/// One running agent with its conversation and budget.
+pub struct Agent {
+    client: Client,
+    settings: Settings,
+    registry: ToolRegistry,
+    config: AgentConfig,
+    messages: Vec<ChatMessage>,
+    budget: Budget,
+    usage: Usage,
+}
+
+impl Agent {
+    /// Build an agent. The registry starts with the core tools.
+    #[must_use]
+    pub fn new(client: Client, settings: Settings, config: AgentConfig) -> Self {
+        let registry = ToolRegistry::core().with_limits(config.output_limits);
+        let budget = Budget::new(config.max_budget_tokens);
+        Self {
+            client,
+            settings,
+            registry,
+            config,
+            messages: Vec::new(),
+            budget,
+            usage: Usage::default(),
+        }
+    }
+
+    /// Use a custom registry.
+    #[must_use]
+    pub fn with_registry(mut self, registry: ToolRegistry) -> Self {
+        self.registry = registry.with_limits(self.config.output_limits);
+        self
+    }
+
+    /// The conversation so far, including the system prompt.
+    #[must_use]
+    pub fn messages(&self) -> &[ChatMessage] {
+        &self.messages
+    }
+
+    /// The token budget in use.
+    #[must_use]
+    pub fn budget(&self) -> &Budget {
+        &self.budget
+    }
+
+    /// Run until a stop condition. `input` is appended as a user message.
+    pub async fn run(&mut self, input: ChatMessage, sink: EventSink<'_>) -> RunOutcome {
+        if self.messages.is_empty() {
+            self.messages
+                .push(ChatMessage::system(self.config.system_prompt.clone()));
+        }
+        self.messages.push(input);
+
+        let profile = self.settings.model_profile();
+        let tools = self.registry.schemas();
+        let mut turns = 0_u32;
+
+        loop {
+            if turns >= self.config.max_turns {
+                return self.outcome(StopReason::MaxTurns, turns, None, None);
+            }
+            if self.budget.is_exhausted() {
+                return self.outcome(StopReason::BudgetExhausted, turns, None, None);
+            }
+
+            sink(&AgentEvent::TurnStarted(turns));
+            let request = ChatRequest {
+                model: self.settings.provider.model.clone(),
+                messages: self.messages.clone(),
+                tools: Some(tools.clone()),
+                parallel_tool_calls: profile.supports_parallel_tool_calls,
+                stream: false,
+            };
+            let response = match self.client.chat_completions_streamed(&request).await {
+                Ok(response) => response,
+                Err(error) => {
+                    return self.outcome(
+                        StopReason::ProviderError,
+                        turns,
+                        None,
+                        Some(error.to_string()),
+                    );
+                }
+            };
+            self.budget.record(&response.usage);
+            self.usage.prompt_tokens += response.usage.prompt_tokens;
+            self.usage.completion_tokens += response.usage.completion_tokens;
+            self.usage.total_tokens += response.usage.total_tokens;
+            turns += 1;
+
+            let Some(choice) = response.first_choice() else {
+                return self.outcome(
+                    StopReason::ProviderError,
+                    turns,
+                    None,
+                    Some("the provider returned no choices".to_owned()),
+                );
+            };
+            let mut assistant = choice.message.clone();
+            if let Some(text) = assistant.content.as_str() {
+                if !text.is_empty() {
+                    sink(&AgentEvent::AssistantText(text.to_owned()));
+                }
+            }
+
+            let calls = response.tool_calls().to_vec();
+            if calls.is_empty() {
+                let final_text = assistant.content.as_str().map(str::to_owned);
+                self.messages.push(assistant);
+                if final_text.as_deref().unwrap_or("").trim().is_empty() {
+                    let finish = choice.finish_reason.clone();
+                    return self.outcome(
+                        StopReason::EmptyResponse,
+                        turns,
+                        None,
+                        Some(format!(
+                            "the model returned neither text nor tool calls (finish_reason={finish:?})"
+                        )),
+                    );
+                }
+                return self.outcome(StopReason::Completed, turns, final_text, None);
+            }
+
+            let (cleaned, _report) = sanitize_calls(
+                &calls,
+                profile.tool_call_id_mode,
+                self.history_ids(),
+                profile.max_tool_calls_per_turn,
+            );
+            assistant.tool_calls = Some(cleaned.clone());
+            self.messages.push(assistant);
+
+            let context = ToolContext {
+                interactive: self.config.interactive,
+            };
+            for call in &cleaned {
+                let response = self.invoke(call, &context, sink).await;
+                self.messages.push(ChatMessage::tool_result(
+                    &call.id,
+                    call.name(),
+                    &response.content,
+                ));
+                if let Some(terminal) = response.terminal {
+                    let stop = match terminal {
+                        Terminal::ScanFinished => StopReason::ScanFinished,
+                        Terminal::WaitForUser => StopReason::WaitForUser,
+                    };
+                    return self.outcome(stop, turns, Some(response.content), None);
+                }
+            }
+        }
+    }
+
+    /// Execute one tool call, turning every failure into a model-visible result.
+    async fn invoke(
+        &self,
+        call: &ToolCall,
+        context: &ToolContext,
+        sink: EventSink<'_>,
+    ) -> ToolResponse {
+        sink(&AgentEvent::ToolCall {
+            name: call.name().to_owned(),
+            arguments: call.arguments().to_owned(),
+        });
+
+        let response = self.execute_call(call, context).await;
+        sink(&AgentEvent::ToolResult {
+            name: call.name().to_owned(),
+            success: response.success,
+            content: response.content.clone(),
+        });
+        response
+    }
+
+    async fn execute_call(&self, call: &ToolCall, context: &ToolContext) -> ToolResponse {
+        // The hygiene pass repairs a truncated argument string into a JSON
+        // object carrying the original under `malformed_arguments`. Such a
+        // call was never executed, and the model must re-issue it.
+        if let Ok(Value::Object(args)) = serde_json::from_str::<Value>(call.arguments()) {
+            if let Some(original) = args.get(MALFORMED_ARGUMENTS_KEY).and_then(Value::as_str) {
+                let message =
+                    describe_malformed_arguments(call.name(), original).unwrap_or_else(|| {
+                        format!(
+                            "{}: the tool call was not executed because its arguments were \
+                             malformed. Re-issue the call with complete, valid JSON arguments.",
+                            call.name()
+                        )
+                    });
+                return ToolResponse::error(message);
+            }
+        }
+        if let Some(message) = describe_malformed_arguments(call.name(), call.arguments()) {
+            return ToolResponse::error(message);
+        }
+        let Some(spec) = self.registry.spec(call.name()) else {
+            return ToolResponse::error(format!(
+                "Unknown tool `{}`. Available tools: {}.",
+                call.name(),
+                self.registry.names().join(", ")
+            ));
+        };
+
+        let raw = if call.arguments().trim().is_empty() {
+            "{}"
+        } else {
+            call.arguments()
+        };
+        let coerced = coerce_arguments(raw, &spec.parameters, is_query_tool(call.name()));
+        let Ok(Value::Object(args)) = serde_json::from_str::<Value>(&coerced) else {
+            return ToolResponse::error(format!(
+                "{}: arguments must be a JSON object; got {:?}. Re-issue the call with valid JSON.",
+                call.name(),
+                coerced
+            ));
+        };
+
+        let missing: Vec<&str> = spec
+            .required()
+            .into_iter()
+            .filter(|field| !args.contains_key(*field) || args[*field].is_null())
+            .collect();
+        if !missing.is_empty() {
+            return ToolResponse::error(format!(
+                "{}: missing required argument(s): {}. Re-issue the call with every required field.",
+                call.name(),
+                missing.join(", ")
+            ));
+        }
+
+        self.registry
+            .execute(call.name(), &Value::Object(args), context)
+            .await
+    }
+
+    fn history_ids(&self) -> HashSet<String> {
+        self.messages
+            .iter()
+            .flat_map(|message| message.tool_calls.iter().flatten())
+            .map(|call| call.id.clone())
+            .collect()
+    }
+
+    fn outcome(
+        &self,
+        stop: StopReason,
+        turns: u32,
+        final_text: Option<String>,
+        error: Option<String>,
+    ) -> RunOutcome {
+        RunOutcome {
+            stop,
+            turns,
+            usage: self.usage,
+            budget_used: self.budget.used(),
+            final_text,
+            error,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn clean_stops_are_reported_as_such() {
+        assert!(StopReason::Completed.is_clean());
+        assert!(StopReason::ScanFinished.is_clean());
+        assert!(!StopReason::EmptyResponse.is_clean());
+        assert!(!StopReason::MaxTurns.is_clean());
+        assert!(!StopReason::ProviderError.is_clean());
+    }
+
+    #[test]
+    fn the_default_config_takes_limits_from_settings() {
+        let settings = Settings::default();
+        let config = AgentConfig::from_settings(&settings);
+        assert_eq!(config.max_turns, settings.budget.max_turns);
+        assert_eq!(config.max_budget_tokens, None);
+        assert!(!config.interactive);
+    }
+}

@@ -62,6 +62,17 @@ strix doctor
    `127.0.0.1:8000`. Явный `LLM_API_BASE` — единственный кандидат: опечатка в
    адресе не должна молча уводить движок на другой порт.
 
+## Корень сервера и `/health`
+
+`LLM_API_BASE` — это API-префикс, обычно `.../v1`. Серверные эндпоинты
+(`/props`, `/version`, `/health`, `/tokenize`) живут **в корне**:
+`http://host:8888/v1` → проба `http://host:8888/props`. Движок пробует корень
+первым, затем тот же путь под `/v1` на случай шлюза с другим маунтом.
+
+`/health` не обязателен. Если сервер его не отдаёт (так ведёт себя, например,
+Unsloth Studio), готовность определяется по успешной провайдерной пробе
+(`/props` или `/version`) и доступному списку моделей.
+
 ## Различия, которые скрывает транспорт
 
 | Аспект | llama.cpp | vLLM |
@@ -69,7 +80,7 @@ strix doctor
 | Проба | `GET /props` 200 | `GET /version` 200 |
 | Контекст | `default_generation_settings.n_ctx` (старые сборки — `n_ctx`) | `max_model_len` из `/v1/models` или `/tokenize` |
 | Токенизатор | `POST /tokenize {"content": …}` → `tokens[]` | `POST /tokenize {"model", "prompt": …}` → `count`/`tokens[]` |
-| Usage в стриме | в последнем чанке сразу | только при `stream_options.include_usage`, которое движок добавляет сам |
+| Usage в стриме | в последнем чанке сразу; обёртки — только по `stream_options.include_usage` | только при `stream_options.include_usage`, которое движок добавляет сам |
 | Reasoning | `reasoning_content`, если шаблон его отдаёт | `reasoning_content`/`reasoning` при `--reasoning-parser` |
 | `tool_call.id` | зависит от семейства модели (профиль) | генерирует сервер |
 | Ошибка контекста | `exceed_context_size_error` | `maximum context length is N tokens` |
@@ -96,6 +107,7 @@ strix doctor
 | `LLM_STREAM_IDLE_TIMEOUT` | таймаут паузы в потоке, с | `300` |
 | `LLM_STREAM_TOTAL_TIMEOUT` | полный таймаут потока, с | `600` |
 | `LLM_MAX_TOOL_CALLS_PER_TURN` | лимит вызовов за ход | из профиля |
+| `LLM_TOOL_CHOICE` | `auto` или `required` | `auto` |
 | `LLM_MAX_RETRIES` | число повторов временных сбоев | `5` |
 | `LLM_RETRY_BASE_DELAY` | базовая задержка повтора, с | `2` |
 | `LLM_RETRY_MAX_DELAY` | потолок задержки повтора, с | `90` |
@@ -118,8 +130,14 @@ STRIX_LLM="<model>" LLM_API_BASE="http://127.0.0.1:8000/v1" strix doctor
 ```
 
 Ожидаемо: `provider` определён верно, `context window` совпадает с параметрами
-запуска сервера, `tokenizer: ok`, `ready: yes`. Затем — потоковый ход с
-tool-call (появится вместе с циклом агента).
+запуска сервера, `tokenizer: ok`, `ready: yes`. Полный smoke-тест (два коротких
+запроса, в том числе стриминговый) запускается так:
+
+```bash
+cd strix-rs
+set -a; . ./.env; set +a
+cargo test -p strix-llm --test live_provider -- --ignored --nocapture
+```
 
 Mock-сервер для ручных проверок:
 
@@ -127,6 +145,56 @@ Mock-сервер для ручных проверок:
 cargo run -p strix-mock-llm -- --port 8080 --kind llama_cpp --model mock-model
 cargo run -p strix-mock-llm -- --port 8000 --kind vllm --model mock-model
 ```
+
+## `tool_choice`: `auto` или `required`
+
+По умолчанию движок отправляет `tool_choice: "auto"` — модель сама решает,
+вызывать инструмент или отвечать текстом. Некоторые локальные файнтюны
+(например, redteam-модели) на `auto` пишут вызов **текстом** в code fence,
+и агент не видит вызова. Для них есть `LLM_TOOL_CHOICE=required`: каждый ход с
+инструментами требует структурного `tool_calls`.
+
+```bash
+export LLM_TOOL_CHOICE="required"   # только если auto даёт текст вместо вызова
+```
+
+Это осознанный компромисс: принудительный вызов может быть галлюцинацией,
+поэтому по умолчанию он выключен. Проверить поведение модели можно так:
+
+```bash
+curl -s "$LLM_API_BASE/chat/completions"   -H "Authorization: Bearer $LLM_API_KEY"   -H 'content-type: application/json'   -d '{"model":"'"$STRIX_LLM"'","messages":[{"role":"user","content":"Record a thought."}],"tools":[{"type":"function","function":{"name":"think","parameters":{"type":"object","properties":{"thought":{"type":"string"}},"required":["thought"]}}}],"tool_choice":"auto","max_tokens":256}'
+```
+
+Если в ответе `tool_calls` пусто, а `content` содержит вызов — модель требует
+`required` и/или сервер не разбирает tool-токены (см. ниже).
+
+## Проверено на реальном сервере
+
+Rust-движок проверялся против llama.cpp под Unsloth Studio
+(`192.168.10.213:8888`, `build_info: unsloth-studio/v0.1.926-beta`).
+
+Текущая загруженная модель — `unsloth/gemma-4-E4B-it-GGUF`, контекст 131072,
+шаблон поддерживает `tools` и параллельные вызовы. Результаты живых тестов
+(`tests/live_provider.rs`, `tests/live_agent.rs`):
+
+- `strix doctor`: провайдер `llama_cpp`, окно 131072, токенизатор и модели
+  доступны, `ready: yes` (предупреждение только про отсутствующий `/health`);
+- не-стриминговый и стриминговый вызовы возвращают `usage`
+  (`include_usage` обязателен);
+- структурированный `tool_calls` получен (вызов `think`, ~536 completion
+  токенов);
+- агентный цикл: `think` → `finish_scan`, 2 хода, ~2100 токенов, 0 ошибок
+  инструментов, `stop=scan_finished`; `LLM_TOOL_CHOICE=auto` работает, поэтому
+  принудительный режим этой модели не нужен.
+
+Особенности модели: перед вызовом она тратит несколько сотен токенов на
+`reasoning_content`. При `max_tokens` 256 ход заканчивается
+`finish_reason=length` без вызова; для агентного цикла нужен бюджет вывода
+порядка 1024+ токенов. В автономном режиме вызов `wait_for_user` возвращает
+ошибку (это ожидаемо), и модель продолжает работу.
+
+Ранее загруженный `RedTeamLab/Gemma-4-12B-redteam-v5` для цикла не подошёл:
+он тратил весь бюджет на reasoning и не выдавал ни текста, ни вызова.
 
 ## Диагностика
 

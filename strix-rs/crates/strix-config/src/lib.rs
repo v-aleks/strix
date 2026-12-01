@@ -25,7 +25,8 @@ mod settings;
 pub use limits::{DEFAULT_OUTPUT_TOKENS, FALLBACK_CHARS_PER_TOKEN, FALLBACK_CONTEXT_TOKENS};
 pub use profile::{ModelProfile, ToolCallIdMode};
 pub use provider::{
-    normalize_api_base, ProviderKind, LLAMA_CPP_DEFAULT_API_BASE, VLLM_DEFAULT_API_BASE,
+    normalize_api_base, ProviderKind, ToolChoiceMode, LLAMA_CPP_DEFAULT_API_BASE,
+    VLLM_DEFAULT_API_BASE,
 };
 pub use settings::{
     BudgetSettings, ContextSettings, ProviderSettings, RuntimeSettings, Settings, SettingsError,

@@ -1,0 +1,229 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::missing_panics_doc, clippy::missing_errors_doc)]
+
+//! The agent loop against the mock provider.
+//!
+//! These tests pin the four ways a run can end (plain answer, terminal tool,
+//! turn limit, budget) and that tool failures stay model-visible instead of
+//! breaking the run.
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+use strix_agent::{Agent, AgentConfig, AgentEvent, StopReason};
+use strix_config::{ProviderKind, Settings};
+use strix_llm::{ChatMessage, Client};
+use strix_mock_llm::serve_ephemeral;
+
+fn settings(base: &str, extra_body: Value) -> Settings {
+    let mut settings = Settings::default();
+    settings.provider.kind = ProviderKind::LlamaCpp;
+    settings.provider.api_base = format!("{base}/v1");
+    settings.provider.api_base_explicit = true;
+    settings.provider.model = String::from("mock-model");
+    settings.provider.extra_body = extra_body;
+    settings.provider.stream_first_event_timeout_secs = 1;
+    settings.provider.stream_idle_timeout_secs = 1;
+    settings.provider.stream_total_timeout_secs = 3;
+    settings.provider.retry_base_delay_secs = 1;
+    settings.provider.retry_max_delay_secs = 1;
+    settings.budget.max_turns = 10;
+    settings
+}
+
+fn agent(base: &str, scenario: &str) -> Agent {
+    let settings = settings(base, json!({"mock_scenario": scenario}));
+    let client = Client::new(settings.provider.clone()).expect("a client");
+    let config = AgentConfig::from_settings(&settings).with_max_turns(10);
+    Agent::new(client, settings, config)
+}
+
+type Seen = Arc<Mutex<Vec<AgentEvent>>>;
+
+fn sink(seen: &Seen) -> impl Fn(&AgentEvent) + Send + Sync {
+    let seen = Arc::clone(seen);
+    move |event: &AgentEvent| {
+        if let Ok(mut guard) = seen.lock() {
+            guard.push(event.clone());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_tool_call_then_plain_text_completes_the_run() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let mut agent = agent(&base, "tool_then_text");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+
+    let outcome = agent.run(ChatMessage::user("plan the scan"), &emit).await;
+
+    assert_eq!(outcome.stop, StopReason::Completed);
+    assert_eq!(outcome.turns, 2);
+    assert!(outcome.budget_used > 0);
+    assert!(outcome
+        .final_text
+        .as_deref()
+        .unwrap_or_default()
+        .contains("No tool call needed"));
+
+    let events = seen.lock().expect("events").clone();
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, AgentEvent::ToolCall { name, .. } if name == "think")));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ToolResult { name, success: true, .. } if name == "think"
+    )));
+
+    // The conversation must contain the assistant call and its tool result.
+    let messages = agent.messages();
+    assert!(messages.iter().any(|message| message.role == "tool"));
+}
+
+#[tokio::test]
+async fn finish_scan_ends_the_run_with_its_result() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let mut agent = agent(&base, "finish_scan");
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("finish now"), &emit).await;
+
+    assert_eq!(outcome.stop, StopReason::ScanFinished);
+    assert_eq!(outcome.turns, 1);
+    assert!(outcome
+        .final_text
+        .as_deref()
+        .unwrap_or_default()
+        .contains("scan_completed"));
+}
+
+#[tokio::test]
+async fn an_unbounded_tool_loop_stops_at_the_turn_limit() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let settings = settings(&base, json!({"mock_scenario": "tool_call_ok"}));
+    let client = Client::new(settings.provider.clone()).unwrap();
+    let config = AgentConfig::from_settings(&settings).with_max_turns(3);
+    let mut agent = Agent::new(client, settings, config);
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("loop"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::MaxTurns);
+    assert_eq!(outcome.turns, 3);
+}
+
+#[tokio::test]
+async fn a_tiny_budget_stops_before_the_next_turn() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let settings = settings(&base, json!({"mock_scenario": "tool_then_text"}));
+    let client = Client::new(settings.provider.clone()).unwrap();
+    let config = AgentConfig::from_settings(&settings)
+        .with_max_turns(10)
+        .with_budget(Some(1));
+    let mut agent = Agent::new(client, settings, config);
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("run"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::BudgetExhausted);
+    assert_eq!(outcome.turns, 1);
+}
+
+#[tokio::test]
+async fn an_unknown_tool_is_a_model_visible_error_and_the_run_continues() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let settings = settings(&base, json!({"mock_scenario": "unknown_tool"}));
+    let client = Client::new(settings.provider.clone()).unwrap();
+    let config = AgentConfig::from_settings(&settings).with_max_turns(2);
+    let mut agent = Agent::new(client, settings, config);
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("call it"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::MaxTurns);
+    let tool_messages: Vec<_> = agent
+        .messages()
+        .iter()
+        .filter(|message| message.role == "tool")
+        .collect();
+    assert_eq!(tool_messages.len(), 2);
+    assert!(tool_messages[0]
+        .content
+        .as_str()
+        .unwrap_or_default()
+        .contains("Unknown tool"));
+}
+
+#[tokio::test]
+async fn truncated_arguments_are_reported_instead_of_executed() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let settings = settings(
+        &base,
+        json!({"mock_scenario": "tool_call_truncated_arguments"}),
+    );
+    let client = Client::new(settings.provider.clone()).unwrap();
+    let config = AgentConfig::from_settings(&settings).with_max_turns(1);
+    let mut agent = Agent::new(client, settings, config);
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("call it"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::MaxTurns);
+    let tool_message = agent
+        .messages()
+        .iter()
+        .find(|message| message.role == "tool")
+        .expect("a tool result");
+    assert!(
+        tool_message
+            .content
+            .as_str()
+            .unwrap_or_default()
+            .contains("was not executed"),
+        "tool content was {:?}",
+        tool_message.content
+    );
+}
+
+#[tokio::test]
+async fn the_default_system_prompt_is_the_first_message() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let mut agent = agent(&base, "tool_then_text");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    agent.run(ChatMessage::user("hello"), &emit).await;
+    assert_eq!(agent.messages()[0].role, "system");
+    assert!(agent.messages()[0]
+        .content
+        .as_str()
+        .unwrap_or_default()
+        .contains("Strix"));
+}
+
+#[tokio::test]
+async fn a_short_timeout_reports_a_provider_error() {
+    let settings = settings("http://127.0.0.1:1", json!({}));
+    let client = Client::new(settings.provider.clone()).unwrap();
+    let config = AgentConfig::from_settings(&settings)
+        .with_max_turns(1)
+        .with_budget(None);
+    let mut agent = Agent::new(client, settings, config);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("hello"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::ProviderError);
+    assert!(outcome.error.is_some());
+}
+
+#[tokio::test]
+async fn an_empty_answer_is_not_reported_as_completion() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let mut agent = agent(&base, "empty_response");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("hello"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::EmptyResponse);
+    assert!(outcome.error.is_some());
+}

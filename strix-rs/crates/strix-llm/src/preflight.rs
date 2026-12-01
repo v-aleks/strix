@@ -72,19 +72,15 @@ pub async fn check(client: &Client) -> PreflightReport {
         warnings: Vec::new(),
     };
 
-    match client.health().await {
-        Ok(()) => report.healthy = true,
-        Err(error) => report
-            .warnings
-            .push(format!("the provider is unreachable: {error}")),
-    }
-
+    let health = client.health().await;
+    let mut probe_answered = false;
     match provider {
         Provider::LlamaCpp => {
             if let Some(props) =
                 llama_cpp::fetch_props(client.http(), client.api_base(), client.settings(), timeout)
                     .await
             {
+                probe_answered = true;
                 if let Some(window) = props.context_window() {
                     report.context_window = Some(window);
                     report.context_window_source = Some("server".to_owned());
@@ -101,6 +97,7 @@ pub async fn check(client: &Client) -> PreflightReport {
                 vllm::fetch_models(client.http(), client.api_base(), client.settings(), timeout)
                     .await
             {
+                probe_answered = true;
                 report.available_models = entries
                     .iter()
                     .map(|entry| entry.id.clone())
@@ -134,6 +131,26 @@ pub async fn check(client: &Client) -> PreflightReport {
                 report.available_models.join(", ")
             ));
         }
+    }
+
+    match (
+        &health,
+        probe_answered || !report.available_models.is_empty(),
+    ) {
+        (Ok(()), _) => report.healthy = true,
+        (Err(_), true) => {
+            // Some local servers do not serve `/health` at all (for example a
+            // llama.cpp build behind a studio UI). A provider-specific probe
+            // that answered is a stronger liveness signal than a missing route.
+            report.healthy = true;
+            report.warnings.push(
+                "GET /health is not served; readiness is based on the provider's own probe"
+                    .to_owned(),
+            );
+        }
+        (Err(error), false) => report
+            .warnings
+            .push(format!("the provider is unreachable: {error}")),
     }
 
     if report.context_window.is_none() {

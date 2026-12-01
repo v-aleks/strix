@@ -52,11 +52,19 @@ JSON-схемы 43 инструментов агента.
 export STRIX_LLM="qwen3-coder-30b"
 export LLM_API_BASE="http://127.0.0.1:8080/v1"   # llama.cpp; для vLLM — :8000
 export STRIX_LLM_PROVIDER="auto"                 # auto | llama_cpp | vllm
+# export LLM_TOOL_CHOICE="required"              # если модель пишет вызов текстом
 cargo run -p strix-cli -- doctor                # проверка перед сканом
 
 # локальная проверка без настоящей модели:
 cargo run -p strix-mock-llm -- --port 8080 --kind llama_cpp --model qwen3-coder-30b
 cargo run -p strix-mock-llm -- --port 8000 --kind vllm --model qwen3-coder-30b
+```
+
+Цикл агента против выбранного провайдера:
+
+```bash
+cargo run -p strix-cli -- agent --target example.com --max-turns 3
+cargo run -p strix-cli -- agent --prompt "Record one thought, then finish the scan" --json
 ```
 
 Подробности — [`PROVIDERS.md`](PROVIDERS.md).

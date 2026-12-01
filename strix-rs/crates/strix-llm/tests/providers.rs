@@ -127,7 +127,7 @@ async fn a_vllm_stream_requests_usage_explicitly() {
 }
 
 #[tokio::test]
-async fn a_llama_cpp_stream_does_not_send_the_usage_option() {
+async fn a_llama_cpp_stream_also_requests_usage() {
     let (base, _handle, log) = start(ServerKind::LlamaCpp).await;
     let client = connect(&base, ProviderKind::LlamaCpp, json!({})).await;
 
@@ -142,7 +142,56 @@ async fn a_llama_cpp_stream_does_not_send_the_usage_option() {
         .into_iter()
         .find(|body| body.get("stream") == Some(&Value::Bool(true)))
         .expect("the streamed request must be recorded");
-    assert!(body.get("stream_options").is_none());
+    // A studio UI in front of llama.cpp only reports streamed usage when the
+    // OpenAI `stream_options` field asks for it, and the stock server ignores
+    // the field, so the client always sends it.
+    assert_eq!(body["stream_options"]["include_usage"], true);
+}
+
+#[tokio::test]
+async fn a_studio_ui_is_detected_as_llama_cpp_without_a_health_route() {
+    let (base, _handle, _log) = start(ServerKind::Unsloth).await;
+    let client = connect(&base, ProviderKind::Auto, json!({})).await;
+    assert_eq!(client.provider().kind(), ProviderKind::LlamaCpp);
+
+    let report = preflight::check(&client).await;
+    assert!(report.healthy, "a studio probe is a liveness signal");
+    assert!(report.model_available);
+    assert_eq!(report.context_window, Some(32_768));
+    assert_eq!(report.context_window_source.as_deref(), Some("server"));
+    assert!(report.tokenizer_available);
+    assert!(report.is_ready());
+}
+
+#[tokio::test]
+async fn a_studio_tokenizer_is_reached_at_the_server_root() {
+    let (base, _handle, log) = start(ServerKind::Unsloth).await;
+    let client = connect(&base, ProviderKind::LlamaCpp, json!({})).await;
+
+    // 11 characters at the mock's 4-chars-per-token ratio is 3 tokens; the
+    // character fallback would give a different number, so this proves the
+    // root `/tokenize` endpoint was used instead of the `405` under `/v1`.
+    assert_eq!(client.count_tokens("hello world").await, 3);
+
+    let requests = log.recorded_requests().await;
+    let tokenize = requests
+        .iter()
+        .find(|entry| entry.get("field").is_some())
+        .expect("the tokenizer must have been called");
+    assert_eq!(tokenize["field"], "content");
+}
+
+#[tokio::test]
+async fn a_studio_stream_reports_usage_when_requested() {
+    let (base, _handle, _log) = start(ServerKind::Unsloth).await;
+    let client = connect(&base, ProviderKind::LlamaCpp, json!({})).await;
+
+    let response = client
+        .chat_completions_streamed(&request())
+        .await
+        .unwrap_or_else(|error| panic!("the stream failed: {error}"));
+    assert!(response.usage.total_tokens > 0);
+    assert_eq!(response.tool_calls().len(), 1);
 }
 
 #[tokio::test]
@@ -333,7 +382,7 @@ async fn the_streamed_call_keeps_working_with_a_short_idle_bound() {
 
 fn provider_kind(kind: ServerKind) -> ProviderKind {
     match kind {
-        ServerKind::LlamaCpp => ProviderKind::LlamaCpp,
+        ServerKind::LlamaCpp | ServerKind::Unsloth => ProviderKind::LlamaCpp,
         ServerKind::Vllm => ProviderKind::Vllm,
     }
 }

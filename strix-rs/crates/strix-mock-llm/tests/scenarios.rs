@@ -40,7 +40,7 @@ async fn health_and_models_are_served() {
     assert_eq!(models["data"][0]["id"], "mock-model");
 
     let props = client
-        .get(format!("{base}/v1/props"))
+        .get(format!("{base}/props"))
         .send()
         .await
         .unwrap()
@@ -400,4 +400,104 @@ async fn the_reasoning_scenario_round_trips_through_the_parser() {
         Scenario::parse("reasoning_then_tool_call"),
         Some(Scenario::ReasoningThenToolCall)
     );
+}
+
+#[tokio::test]
+async fn the_studio_kind_matches_the_observed_server() {
+    let (base, _handle) = serve_ephemeral_kind("mock-model", ServerKind::Unsloth)
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+
+    // No health route at either level; the provider probe is the liveness signal.
+    assert_eq!(
+        client
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/health"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+
+    // `/props` answers at the root and under `/v1`; `/version` only at the root.
+    assert_eq!(
+        client
+            .get(format!("{base}/props"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/props"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/version"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/version"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+
+    // The root tokenizer answers; the `/v1` one is method-not-allowed.
+    assert_eq!(
+        client
+            .post(format!("{base}/tokenize"))
+            .json(&json!({"content": "hello world"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/v1/tokenize"))
+            .json(&json!({"content": "hello world"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        405
+    );
+
+    // The model list reports `context_length`, not `max_model_len`.
+    let models = client
+        .get(format!("{base}/v1/models"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(models["data"][0]["context_length"], 32_768);
+    assert!(models["data"][0].get("max_model_len").is_none());
 }

@@ -68,6 +68,15 @@ pub enum Scenario {
     /// A reasoning delta precedes the tool call on servers with a reasoning
     /// parser (`vLLM --reasoning-parser`).
     ReasoningThenToolCall,
+    /// Odd turns call a tool, even turns answer with text: a two-turn agent loop.
+    ToolThenText,
+    /// A well-formed `finish_scan` call with all four sections filled.
+    FinishScan,
+    /// A call to a tool the agent does not have.
+    UnknownTool,
+    /// No tool call, no text, `finish_reason = "length"`: the context was spent
+    /// before the model produced an answer.
+    EmptyResponse,
 }
 
 impl Scenario {
@@ -91,6 +100,10 @@ impl Scenario {
             "slow_first_event" => Some(Self::SlowFirstEvent),
             "slow_between_events" => Some(Self::SlowBetweenEvents),
             "reasoning_then_tool_call" => Some(Self::ReasoningThenToolCall),
+            "tool_then_text" => Some(Self::ToolThenText),
+            "finish_scan" => Some(Self::FinishScan),
+            "unknown_tool" => Some(Self::UnknownTool),
+            "empty_response" => Some(Self::EmptyResponse),
             _ => None,
         }
     }
@@ -114,6 +127,10 @@ impl Scenario {
             Self::SlowFirstEvent => "slow_first_event",
             Self::SlowBetweenEvents => "slow_between_events",
             Self::ReasoningThenToolCall => "reasoning_then_tool_call",
+            Self::ToolThenText => "tool_then_text",
+            Self::FinishScan => "finish_scan",
+            Self::UnknownTool => "unknown_tool",
+            Self::EmptyResponse => "empty_response",
         }
     }
 
@@ -136,6 +153,10 @@ impl Scenario {
             Self::SlowFirstEvent,
             Self::SlowBetweenEvents,
             Self::ReasoningThenToolCall,
+            Self::ToolThenText,
+            Self::FinishScan,
+            Self::UnknownTool,
+            Self::EmptyResponse,
         ]
     }
 }
@@ -143,17 +164,22 @@ impl Scenario {
 /// Which local server the mock emulates.
 ///
 /// The transport is shared; only the probe surface and a few fields differ, so
-/// one mock serves both and the tests can run the same scenario matrix against
-/// each provider.
+/// one mock serves both providers and a third shape reproduces the quirks of a
+/// studio UI in front of llama.cpp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ServerKind {
-    /// Emulate `llama-server`: `/props` answers, `/version` does not, and
-    /// streamed usage arrives without asking.
+    /// Emulate stock `llama-server`: `/props` and `/tokenize` live at the
+    /// server root, `/health` answers, and streamed usage arrives inline.
     #[default]
     LlamaCpp,
-    /// Emulate `vllm serve`: `/version` answers, `/props` does not, usage is
-    /// sent only when `stream_options.include_usage` asks for it.
+    /// Emulate `vllm serve`: `/version` answers, `/props` does not, and usage
+    /// is sent only when `stream_options.include_usage` asks for it.
     Vllm,
+    /// Emulate a llama.cpp build behind a studio UI (observed with Unsloth
+    /// Studio): `/props` answers at the root **and** under `/v1`, `/version`
+    /// answers only at the root, `/health` is absent, `/v1/tokenize` is `405`,
+    /// and the model list reports `context_length` instead of `max_model_len`.
+    Unsloth,
 }
 
 impl ServerKind {
@@ -163,6 +189,7 @@ impl ServerKind {
         match self {
             Self::LlamaCpp => "llama_cpp",
             Self::Vllm => "vllm",
+            Self::Unsloth => "unsloth",
         }
     }
 }
@@ -317,12 +344,24 @@ pub async fn serve_ephemeral_with_state(
     Ok((format!("http://{addr}"), handle, log))
 }
 
-async fn health() -> impl IntoResponse {
-    (axum::http::StatusCode::OK, "OK")
+async fn health(State(state): State<AppState>) -> axum::response::Response {
+    if state.kind == ServerKind::Unsloth {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::Json(json!({"error": "not found"})),
+        )
+            .into_response();
+    }
+    (axum::http::StatusCode::OK, "OK").into_response()
 }
 
-async fn version(State(state): State<AppState>) -> axum::response::Response {
-    if state.kind != ServerKind::Vllm {
+async fn version(State(state): State<AppState>, uri: axum::http::Uri) -> axum::response::Response {
+    let at_root = uri.path() == "/version";
+    let answers = match state.kind {
+        ServerKind::LlamaCpp => false,
+        ServerKind::Vllm | ServerKind::Unsloth => at_root,
+    };
+    if !answers {
         return (
             axum::http::StatusCode::NOT_FOUND,
             axum::Json(json!({"error": "not found"})),
@@ -338,14 +377,26 @@ async fn models(State(state): State<AppState>) -> impl IntoResponse {
         "object": "model",
         "owned_by": "mock",
     });
-    if state.kind == ServerKind::Vllm {
-        entry["max_model_len"] = json!(32_768);
+    match state.kind {
+        ServerKind::LlamaCpp => {}
+        ServerKind::Vllm => entry["max_model_len"] = json!(32_768),
+        ServerKind::Unsloth => {
+            entry["context_length"] = json!(32_768);
+            entry["max_context_length"] = json!(32_768);
+            entry["loaded"] = json!(true);
+        }
     }
     axum::Json(json!({"object": "list", "data": [entry]}))
 }
 
-async fn props(State(state): State<AppState>) -> axum::response::Response {
-    if state.kind == ServerKind::Vllm {
+async fn props(State(state): State<AppState>, uri: axum::http::Uri) -> axum::response::Response {
+    let at_root = uri.path() == "/props";
+    let answers = match state.kind {
+        ServerKind::LlamaCpp => at_root,
+        ServerKind::Vllm => false,
+        ServerKind::Unsloth => true,
+    };
+    if !answers {
         return (
             axum::http::StatusCode::NOT_FOUND,
             axum::Json(json!({"error": "not found"})),
@@ -363,11 +414,30 @@ async fn props(State(state): State<AppState>) -> axum::response::Response {
 
 async fn tokenize(
     State(state): State<AppState>,
+    uri: axum::http::Uri,
     body: Option<axum::Json<Value>>,
 ) -> impl IntoResponse {
+    let at_root = uri.path() == "/tokenize";
+    match state.kind {
+        ServerKind::LlamaCpp | ServerKind::Vllm if !at_root => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                axum::Json(json!({"error": "not found"})),
+            )
+                .into_response();
+        }
+        ServerKind::Unsloth if !at_root => {
+            return (
+                axum::http::StatusCode::METHOD_NOT_ALLOWED,
+                axum::Json(json!({"error": "method not allowed"})),
+            )
+                .into_response();
+        }
+        _ => {}
+    }
     let payload = body.map_or_else(|| json!({}), |json| json.0);
     let field = match state.kind {
-        ServerKind::LlamaCpp => "content",
+        ServerKind::LlamaCpp | ServerKind::Unsloth => "content",
         ServerKind::Vllm => "prompt",
     };
     let text = payload
@@ -386,7 +456,7 @@ async fn tokenize(
         response["count"] = json!(count);
         response["max_model_len"] = json!(32_768);
     }
-    axum::Json(response)
+    axum::Json(response).into_response()
 }
 
 /// Read a numeric header.
@@ -421,6 +491,11 @@ async fn chat_completions(
     let body = body.map_or_else(|| json!({}), |json| json.0);
     let scenario = resolve_scenario(&headers, &body);
     let turn = state.state.next_turn().await;
+    let scenario = match scenario {
+        Scenario::ToolThenText if turn % 2 == 1 => Scenario::ToolCallOk,
+        Scenario::ToolThenText => Scenario::TextOnly,
+        other => other,
+    };
     let fail_count = body
         .get("mock_fail_count")
         .and_then(Value::as_u64)
@@ -445,7 +520,7 @@ async fn chat_completions(
     match scenario {
         Scenario::ContextOverflow => {
             let payload = match state.kind {
-                ServerKind::LlamaCpp => json!({
+                ServerKind::LlamaCpp | ServerKind::Unsloth => json!({
                     "error": {
                         "message": "the request exceeds the available context size (32768 tokens)",
                         "type": "exceed_context_size_error",
@@ -509,6 +584,7 @@ async fn chat_completions(
 /// Tool calls the mock emits per scenario.
 fn tool_calls(scenario: Scenario) -> Vec<Value> {
     match scenario {
+        Scenario::EmptyResponse => Vec::new(),
         Scenario::ToolCallEmptyId => vec![json!({
             "index": 0,
             "id": "",
@@ -549,6 +625,21 @@ fn tool_calls(scenario: Scenario) -> Vec<Value> {
                 "function": {"name": "think", "arguments": "{\"thought\": \"parallel two\"}"}
             }),
         ],
+        Scenario::UnknownTool => vec![json!({
+            "index": 0,
+            "id": "call_unknown",
+            "type": "function",
+            "function": {"name": "no_such_tool", "arguments": "{}"}
+        })],
+        Scenario::FinishScan => vec![json!({
+            "index": 0,
+            "id": "call_finish",
+            "type": "function",
+            "function": {
+                "name": "finish_scan",
+                "arguments": "{\"executive_summary\": \"Mock summary.\", \"methodology\": \"Mock methodology.\", \"technical_analysis\": \"Mock analysis.\", \"recommendations\": \"Mock recommendations.\"}"
+            }
+        })],
         _ => vec![json!({
             "index": 0,
             "id": "call_ok",
@@ -561,7 +652,7 @@ fn tool_calls(scenario: Scenario) -> Vec<Value> {
 fn finish_reason(scenario: Scenario) -> &'static str {
     match scenario {
         Scenario::TextOnly => "stop",
-        Scenario::FinishLength => "length",
+        Scenario::FinishLength | Scenario::EmptyResponse => "length",
         _ => "tool_calls",
     }
 }
@@ -694,39 +785,38 @@ fn stream_response(
             "completion_tokens": 20,
             "total_tokens": 120 + turn,
         });
-        let final_chunk = match kind {
-            // llama.cpp always reports usage in the final chunk.
-            ServerKind::LlamaCpp => json!({
-                "id": id,
-                "object": "chat.completion.chunk",
-                "created": 1_700_000_000 + turn,
-                "model": "mock-model",
-                "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
-                "usage": usage,
-            }),
-            // vLLM follows OpenAI: usage only on request, in a chunk with no choices.
-            ServerKind::Vllm => {
+        let finish_chunk = json!({
+            "id": id,
+            "object": "chat.completion.chunk",
+            "created": 1_700_000_000 + turn,
+            "model": "mock-model",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+        });
+        match kind {
+            // llama.cpp reports usage inline in the finish chunk.
+            ServerKind::LlamaCpp => {
+                let mut inline = finish_chunk.clone();
+                inline["usage"] = usage.clone();
+                yield Ok(format!("data: {inline}\n\n"));
+            }
+            // The OpenAI convention: finish chunk first, then a usage-only
+            // chunk when the request asked for it.
+            ServerKind::Vllm | ServerKind::Unsloth => {
+                yield Ok(format!("data: {finish_chunk}\n\n"));
                 if include_usage {
-                    json!({
+                    let usage_chunk = json!({
                         "id": id,
                         "object": "chat.completion.chunk",
                         "created": 1_700_000_000 + turn,
                         "model": "mock-model",
                         "choices": [],
                         "usage": usage,
-                    })
-                } else {
-                    json!({
-                        "id": id,
-                        "object": "chat.completion.chunk",
-                        "created": 1_700_000_000 + turn,
-                        "model": "mock-model",
-                        "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
-                    })
+                        "timings": {"predicted_n": 20},
+                    });
+                    yield Ok(format!("data: {usage_chunk}\n\n"));
                 }
             }
-        };
-        yield Ok(format!("data: {final_chunk}\n\n"));
+        }
         yield Ok("data: [DONE]\n\n".to_owned());
     };
 

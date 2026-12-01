@@ -47,6 +47,7 @@ async fn main() -> Result<()> {
                 if let Some(value) = args.next() {
                     kind = match value.trim().to_ascii_lowercase().as_str() {
                         "vllm" | "v_llm" => ServerKind::Vllm,
+                        "unsloth" | "studio" => ServerKind::Unsloth,
                         "llama_cpp" | "llamacpp" | "llama" => ServerKind::LlamaCpp,
                         other => {
                             eprintln!("unknown kind: {other}; use llama_cpp or vllm");
@@ -69,6 +70,7 @@ async fn main() -> Result<()> {
         match kind {
             ServerKind::LlamaCpp => "llama-server",
             ServerKind::Vllm => "vLLM",
+            ServerKind::Unsloth => "Unsloth Studio (llama.cpp)",
         }
     );
     axum::serve(listener, app).await?;

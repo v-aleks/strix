@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use strix_config::ProviderSettings;
 
-use super::decorate;
+use super::{decorate, root_endpoint_urls, ProbeStatus};
 use crate::tokenize::TokenizeError;
 
 /// The `/props` payload of a `llama-server`.
@@ -53,13 +53,19 @@ pub async fn fetch_props(
     settings: &ProviderSettings,
     timeout: Duration,
 ) -> Option<Props> {
-    let url = format!("{}/props", api_base.trim_end_matches('/'));
-    let request = decorate(http.get(url).timeout(timeout), settings);
-    let response = request.send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
+    for url in root_endpoint_urls(api_base, "/props") {
+        let request = decorate(http.get(url).timeout(timeout), settings);
+        let Ok(response) = request.send().await else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        if let Ok(props) = response.json::<Props>().await {
+            return Some(props);
+        }
     }
-    response.json::<Props>().await.ok()
+    None
 }
 
 /// Whether the server answers `/props`, which only `llama.cpp` does.
@@ -68,10 +74,30 @@ pub async fn probe(
     api_base: &str,
     settings: &ProviderSettings,
     timeout: Duration,
-) -> bool {
-    fetch_props(http, api_base, settings, timeout)
-        .await
-        .is_some()
+) -> ProbeStatus {
+    let mut last = ProbeStatus::Unreachable;
+    for url in root_endpoint_urls(api_base, "/props") {
+        let request = decorate(http.get(url).timeout(timeout), settings);
+        let Ok(response) = request.send().await else {
+            last = ProbeStatus::Unreachable;
+            continue;
+        };
+        let status = ProbeStatus::from_status(response.status().as_u16());
+        if status.is_answered() {
+            // A proxy or web UI can answer 200 with HTML; only a parsable
+            // `/props` payload counts as the llama.cpp endpoint.
+            if response.json::<Props>().await.is_ok() {
+                return ProbeStatus::Answered;
+            }
+            last = ProbeStatus::Other(200);
+            continue;
+        }
+        if matches!(status, ProbeStatus::Unauthorized(_)) {
+            return status;
+        }
+        last = status;
+    }
+    last
 }
 
 /// Count tokens with the `llama.cpp` `/tokenize` endpoint.
@@ -87,35 +113,46 @@ pub async fn count_tokens(
     text: &str,
     timeout: Duration,
 ) -> Result<u64, TokenizeError> {
-    let url = format!("{}/tokenize", api_base.trim_end_matches('/'));
-    let request = decorate(
-        http.post(url)
-            .timeout(timeout)
-            .json(&json!({"content": text})),
-        settings,
-    );
-    let response = request
-        .send()
-        .await
-        .map_err(|error| TokenizeError::Unreachable(error.to_string()))?;
-    if !response.status().is_success() {
-        return Err(TokenizeError::Unreachable(format!(
-            "the tokenizer answered with status {}",
-            response.status().as_u16()
-        )));
+    let mut last = TokenizeError::Unreachable("no tokenizer endpoint answered".to_owned());
+    for url in root_endpoint_urls(api_base, "/tokenize") {
+        let request = decorate(
+            http.post(url)
+                .timeout(timeout)
+                .json(&json!({"content": text})),
+            settings,
+        );
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                last = TokenizeError::Unreachable(error.to_string());
+                continue;
+            }
+        };
+        if !response.status().is_success() {
+            last = TokenizeError::Unreachable(format!(
+                "the tokenizer answered with status {}",
+                response.status().as_u16()
+            ));
+            continue;
+        }
+        let payload: Value = match response.json().await {
+            Ok(payload) => payload,
+            Err(error) => {
+                last = TokenizeError::Malformed(error.to_string());
+                continue;
+            }
+        };
+        let Some(count) = payload
+            .get("tokens")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+        else {
+            last = TokenizeError::Malformed("the response carried no token array".to_owned());
+            continue;
+        };
+        return Ok(u64::try_from(count).unwrap_or(u64::MAX));
     }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|error| TokenizeError::Malformed(error.to_string()))?;
-    let count = payload
-        .get("tokens")
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .ok_or_else(|| {
-            TokenizeError::Malformed("the response carried no token array".to_owned())
-        })?;
-    Ok(u64::try_from(count).unwrap_or(u64::MAX))
+    Err(last)
 }
 
 /// Parse a context window out of a server error message.

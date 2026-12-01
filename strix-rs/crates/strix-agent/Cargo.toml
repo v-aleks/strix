@@ -18,5 +18,8 @@ strix-llm = { workspace = true }
 strix-tools = { workspace = true }
 strix-config = { workspace = true }
 
+[dev-dependencies]
+strix-mock-llm = { path = "../strix-mock-llm" }
+
 [lints]
 workspace = true

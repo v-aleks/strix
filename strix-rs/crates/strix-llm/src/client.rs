@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::header::HeaderMap;
 use serde_json::Value;
-use strix_config::ProviderSettings;
+use strix_config::{ProviderSettings, ToolChoiceMode};
 
 use crate::events::{bound_details, EventBus, LlmCallContext, LlmRequestEvent, Outcome};
 use crate::provider::{self, Provider};
@@ -256,13 +256,14 @@ impl Client {
         request: &ChatRequest,
         context: &LlmCallContext,
     ) -> Result<ChatResponse, ClientError> {
-        let body = build_chat_request(
+        let mut body = build_chat_request(
             &request.model,
             &request.messages,
             request.tools.as_deref(),
             &self.settings.extra_body,
             request.parallel_tool_calls,
         );
+        self.apply_tool_choice(&mut body);
         let encoded = encode_body(&body);
         let call_id = uuid::Uuid::new_v4().to_string();
         let started = Instant::now();
@@ -339,7 +340,7 @@ impl Client {
         &self,
         request: &ChatRequest,
     ) -> Result<EventStream, ClientError> {
-        let body = build_chat_request_with_stream(
+        let mut body = build_chat_request_with_stream(
             &request.model,
             &request.messages,
             request.tools.as_deref(),
@@ -348,6 +349,7 @@ impl Client {
             true,
             self.provider.needs_stream_usage_option(),
         );
+        self.apply_tool_choice(&mut body);
         let encoded = encode_body(&body);
 
         let request = provider::decorate(
@@ -415,19 +417,39 @@ impl Client {
     /// Returns [`ClientError::Transport`] when the probe fails and
     /// [`ClientError::Status`] when the provider reports an error status.
     pub async fn health(&self) -> Result<(), ClientError> {
-        let url = format!("{}/health", self.settings.api_base.trim_end_matches('/'));
-        let response = provider::decorate(self.http.get(url), &self.settings)
-            .send()
-            .await
-            .map_err(|err| ClientError::Transport(err.to_string()))?;
-        if response.status().is_success() {
-            Ok(())
-        } else {
-            Err(classify_status(
-                response.status().as_u16(),
-                "health probe failed",
-                None,
-            ))
+        let mut last_status = None;
+        let mut last_error = None;
+        for url in provider::root_endpoint_urls(&self.settings.api_base, "/health") {
+            match provider::decorate(self.http.get(url), &self.settings)
+                .send()
+                .await
+            {
+                Ok(response) if response.status().is_success() => return Ok(()),
+                Ok(response) => last_status = Some(response.status().as_u16()),
+                Err(error) => last_error = Some(error.to_string()),
+            }
+        }
+        if let Some(status) = last_status {
+            // A missing health route must not be reported as a missing model.
+            return Err(ClientError::Status {
+                status,
+                message: "the server does not serve this route".to_owned(),
+                retry_after_secs: None,
+            });
+        }
+        Err(ClientError::Transport(last_error.unwrap_or_else(|| {
+            "no health endpoint answered".to_owned()
+        })))
+    }
+
+    /// Force `tool_choice` when the operator asked for it.
+    ///
+    /// The default stays `auto`: a forced call is a hallucinated call whenever
+    /// the model would have answered honestly. The override exists for local
+    /// fine-tunes that never pick the tool channel on their own.
+    fn apply_tool_choice(&self, body: &mut Value) {
+        if self.settings.tool_choice == ToolChoiceMode::Required && body.get("tools").is_some() {
+            body["tool_choice"] = Value::String("required".to_owned());
         }
     }
 
@@ -672,6 +694,31 @@ mod tests {
         let error = classify_status(401, "invalid api key", None);
         assert!(matches!(error, ClientError::Auth { .. }));
         assert!(!error.is_retryable());
+    }
+
+    #[test]
+    fn a_required_tool_choice_is_sent_only_with_tools() {
+        let settings = ProviderSettings {
+            tool_choice: ToolChoiceMode::Required,
+            ..ProviderSettings::default()
+        };
+        let client = Client::new(settings).expect("a client");
+
+        let mut with_tools = serde_json::json!({"tools": [{"type": "function"}]});
+        client.apply_tool_choice(&mut with_tools);
+        assert_eq!(with_tools["tool_choice"], "required");
+
+        let mut without_tools = serde_json::json!({"messages": []});
+        client.apply_tool_choice(&mut without_tools);
+        assert!(without_tools.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn the_default_tool_choice_is_left_to_the_builder() {
+        let client = Client::new(ProviderSettings::default()).expect("a client");
+        let mut body = serde_json::json!({"tools": [{"type": "function"}], "tool_choice": "auto"});
+        client.apply_tool_choice(&mut body);
+        assert_eq!(body["tool_choice"], "auto");
     }
 
     #[test]

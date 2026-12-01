@@ -18,6 +18,43 @@ pub const LLAMA_CPP_DEFAULT_API_BASE: &str = "http://127.0.0.1:8080/v1";
 /// Default base URL of a `vllm serve` instance.
 pub const VLLM_DEFAULT_API_BASE: &str = "http://127.0.0.1:8000/v1";
 
+/// How the request asks the model to use tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolChoiceMode {
+    /// The model decides whether to call a tool.
+    #[default]
+    Auto,
+    /// Every turn must contain a tool call.
+    ///
+    /// Some locally served fine-tunes only emit structured calls when forced;
+    /// for them `auto` produces a call as plain text and the agent cannot make
+    /// progress. Off by default because a forced call is a hallucinated call
+    /// whenever the model would have answered honestly.
+    Required,
+}
+
+impl ToolChoiceMode {
+    /// Parse the value of `LLM_TOOL_CHOICE`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "required" | "force" => Some(Self::Required),
+            _ => None,
+        }
+    }
+
+    /// The wire value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Required => "required",
+        }
+    }
+}
+
 /// A local provider the Rust engine speaks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

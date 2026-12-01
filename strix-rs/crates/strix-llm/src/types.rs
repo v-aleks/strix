@@ -1,6 +1,7 @@
 //! Wire types of the chat-completions protocol.
 
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 /// One message of the conversation.
@@ -60,13 +61,27 @@ impl ChatMessage {
 }
 
 /// A tool call requested by the model.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ToolCall {
     /// The call identifier. May be empty — local servers often omit it.
     #[serde(default)]
     pub id: String,
-    /// The tool name.
+    /// The tool name and arguments.
     pub function: ToolCallFunction,
+}
+
+impl Serialize for ToolCall {
+    /// Serialize with the `type` field the `OpenAI` protocol requires.
+    ///
+    /// The Python SDK adds `"type": "function"` to every tool call in the
+    /// assistant history; without it a strict server rejects the next turn.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("ToolCall", 3)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("type", "function")?;
+        state.serialize_field("function", &self.function)?;
+        state.end()
+    }
 }
 
 impl ToolCall {
@@ -204,5 +219,35 @@ impl ChatResponse {
         self.first_choice()
             .and_then(|choice| choice.message.tool_calls.as_deref())
             .unwrap_or(&[])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn a_tool_call_serializes_with_its_type() {
+        let call = ToolCall {
+            id: "call_1".to_owned(),
+            function: ToolCallFunction {
+                name: "think".to_owned(),
+                arguments: "{}".to_owned(),
+            },
+        };
+        let value = serde_json::to_value(&call).expect("serializable");
+        assert_eq!(value["type"], "function");
+        assert_eq!(value["id"], "call_1");
+        assert_eq!(value["function"]["name"], "think");
+    }
+
+    #[test]
+    fn a_tool_call_without_the_type_still_deserializes() {
+        let call: ToolCall =
+            serde_json::from_str(r#"{"id":"x","function":{"name":"think","arguments":"{}"}}"#)
+                .expect("a tool call");
+        assert_eq!(call.id, "x");
     }
 }

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::limits::{DEFAULT_OUTPUT_TOKENS, FALLBACK_CONTEXT_TOKENS};
 use crate::profile::ModelProfile;
-use crate::provider::{normalize_api_base, ProviderKind};
+use crate::provider::{normalize_api_base, ProviderKind, ToolChoiceMode};
 
 /// Errors raised while resolving settings from the environment.
 #[derive(Debug, thiserror::Error)]
@@ -131,6 +131,8 @@ pub struct ProviderSettings {
     pub extra_body: serde_json::Value,
     /// Whether streaming is used. Disable for servers with unreliable SSE.
     pub streaming: bool,
+    /// Whether tool calls are forced (`required`) or left to the model.
+    pub tool_choice: ToolChoiceMode,
     /// Per-request timeout in seconds.
     pub timeout_secs: u64,
     /// Timeout for the very first streamed event.
@@ -166,6 +168,7 @@ impl Default for ProviderSettings {
             extra_headers: BTreeMap::new(),
             extra_body: serde_json::Value::Null,
             streaming: true,
+            tool_choice: ToolChoiceMode::Auto,
             timeout_secs: 300,
             stream_first_event_timeout_secs: 120,
             stream_idle_timeout_secs: 300,
@@ -340,6 +343,13 @@ impl Settings {
         if let Some(value) = env_text("LLM_DISABLE_STREAMING") {
             settings.provider.streaming = !truthy(&value);
         }
+        if let Some(raw) = env_text("LLM_TOOL_CHOICE") {
+            settings.provider.tool_choice =
+                ToolChoiceMode::parse(&raw).ok_or(SettingsError::InvalidValue {
+                    name: "LLM_TOOL_CHOICE".to_owned(),
+                    reason: "use auto or required".to_owned(),
+                })?;
+        }
         if let Some(value) = env_u64("LLM_TIMEOUT")? {
             settings.provider.timeout_secs = value;
         }
@@ -480,6 +490,7 @@ impl Settings {
                 "api_key": if self.provider.api_key.is_some() { "set" } else { "unset" },
                 "model": self.provider.model,
                 "streaming": self.provider.streaming,
+                "tool_choice": self.provider.tool_choice.as_str(),
                 "timeout_secs": self.provider.timeout_secs,
                 "preflight_timeout_secs": self.provider.preflight_timeout_secs,
                 "retries": self.provider.max_retries,

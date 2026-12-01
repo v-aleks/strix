@@ -1,13 +1,16 @@
 //! Command-line entry point of the Rust Strix engine.
 //!
-//! Phase 0 shipped a stub; the provider phase adds `strix doctor`, which is the
-//! first useful command because it verifies that the engine can reach the
-//! configured local LLM server. The scan CLI itself arrives with a later phase.
+//! Two commands exist so far: `strix doctor`, which verifies the provider
+//! configuration, and `strix agent`, which runs the agent loop against it. The
+//! scan CLI itself arrives with a later phase.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use strix_agent::{system_prompt, Agent, AgentConfig, AgentEvent};
+use strix_config::Settings;
+use strix_llm::{preflight, ChatMessage, Client};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -31,25 +34,82 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         env_file: Option<PathBuf>,
     },
+    /// Run one agent loop against the configured provider.
+    Agent {
+        /// The user message that starts the run.
+        #[arg(long)]
+        prompt: Option<String>,
+        /// A target to put into the system prompt.
+        #[arg(long)]
+        target: Option<String>,
+        /// Override the system prompt.
+        #[arg(long)]
+        system: Option<String>,
+        /// Maximum model turns.
+        #[arg(long)]
+        max_turns: Option<u32>,
+        /// Token budget for the whole run.
+        #[arg(long)]
+        budget_tokens: Option<u64>,
+        /// Allow `wait_for_user` and interactive guidance.
+        #[arg(long)]
+        interactive: bool,
+        /// Emit the final outcome as JSON instead of a transcript.
+        #[arg(long)]
+        json: bool,
+        /// Load a dotenv-style file before reading the environment.
+        #[arg(long, value_name = "PATH")]
+        env_file: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Doctor { json, env_file }) => run_doctor(json, env_file.as_deref()),
+        Some(Command::Agent {
+            prompt,
+            target,
+            system,
+            max_turns,
+            budget_tokens,
+            interactive,
+            json,
+            env_file,
+        }) => run_agent(
+            &AgentArgs {
+                prompt,
+                target,
+                system,
+                max_turns,
+                budget_tokens,
+                interactive,
+                json,
+            },
+            env_file.as_deref(),
+        ),
         None => {
             eprintln!(
-                "strix (rust engine): scans are not implemented yet — run `strix doctor` \
-                 or see strix-rs/CONTRACT.md"
+                "strix (rust engine): scans are not implemented yet — run `strix doctor` or \
+                 `strix agent --prompt ...`, or see strix-rs/CONTRACT.md"
             );
             ExitCode::FAILURE
         }
     }
 }
 
+/// Arguments of the `agent` command, kept out of the enum for readability.
+struct AgentArgs {
+    prompt: Option<String>,
+    target: Option<String>,
+    system: Option<String>,
+    max_turns: Option<u32>,
+    budget_tokens: Option<u64>,
+    interactive: bool,
+    json: bool,
+}
+
 fn run_doctor(json: bool, env_file: Option<&Path>) -> ExitCode {
-    // Load the dotenv file before the runtime exists: `set_var` must not race
-    // the worker threads the runtime starts.
     if let Some(path) = env_file {
         if let Err(error) = strix_cli::doctor::load_env_file(path) {
             eprintln!("strix doctor: {error}");
@@ -57,13 +117,10 @@ fn run_doctor(json: bool, env_file: Option<&Path>) -> ExitCode {
         }
     }
 
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
+    let runtime = match runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("strix doctor: cannot start the async runtime: {error}");
+            eprintln!("strix doctor: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -97,4 +154,155 @@ fn run_doctor(json: bool, env_file: Option<&Path>) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
+    if let Some(path) = env_file {
+        if let Err(error) = strix_cli::doctor::load_env_file(path) {
+            eprintln!("strix agent: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let Some(input) = initial_message(args) else {
+        eprintln!("strix agent: pass --prompt or --target");
+        return ExitCode::FAILURE;
+    };
+
+    let settings = match Settings::from_env() {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("strix agent: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("strix agent: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let client = match runtime.block_on(Client::connect(settings.provider.clone())) {
+        Ok(client) => client,
+        Err(error) => {
+            eprintln!("strix agent: cannot connect to the provider: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let report = runtime.block_on(preflight::check(&client));
+    if !report.is_ready() {
+        eprintln!("strix agent: the provider is not ready");
+        for warning in &report.warnings {
+            eprintln!("  - {warning}");
+        }
+        return ExitCode::FAILURE;
+    }
+
+    let system = args
+        .system
+        .clone()
+        .unwrap_or_else(|| system_prompt(args.interactive, args.target.as_deref()));
+    let mut config = AgentConfig::from_settings(&settings)
+        .with_system_prompt(system)
+        .interactive(args.interactive);
+    if let Some(max_turns) = args.max_turns {
+        config = config.with_max_turns(max_turns);
+    }
+    if let Some(budget) = args.budget_tokens {
+        config = config.with_budget(Some(budget));
+    }
+
+    let mut agent = Agent::new(client, settings, config);
+    let json = args.json;
+    let sink = move |event: &AgentEvent| {
+        if json {
+            return;
+        }
+        match event {
+            AgentEvent::TurnStarted(turn) => {
+                eprintln!("\n--- turn {} ---", turn + 1);
+            }
+            AgentEvent::AssistantText(text) => println!("{text}"),
+            AgentEvent::ToolCall { name, arguments } => {
+                println!("-> {name}({arguments})");
+            }
+            AgentEvent::ToolResult {
+                name,
+                success,
+                content,
+            } => {
+                let mark = if *success { "ok" } else { "error" };
+                println!("<- {name} [{mark}]: {}", preview(content));
+            }
+        }
+    };
+
+    let outcome = runtime.block_on(agent.run(ChatMessage::user(input), &sink));
+
+    if json {
+        let payload = serde_json::json!({
+            "stop": outcome.stop.as_str(),
+            "turns": outcome.turns,
+            "usage": outcome.usage,
+            "budget_used": outcome.budget_used,
+            "final_text": outcome.final_text,
+            "error": outcome.error,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("strix agent: cannot render the outcome: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        println!(
+            "\nstopped: {} after {} turn(s), {} tokens used",
+            outcome.stop.as_str(),
+            outcome.turns,
+            outcome.budget_used
+        );
+        if let Some(error) = &outcome.error {
+            eprintln!("error: {error}");
+        }
+    }
+
+    match outcome.stop {
+        strix_agent::StopReason::Completed
+        | strix_agent::StopReason::ScanFinished
+        | strix_agent::StopReason::WaitForUser => ExitCode::SUCCESS,
+        strix_agent::StopReason::ProviderError | strix_agent::StopReason::EmptyResponse => {
+            ExitCode::FAILURE
+        }
+        strix_agent::StopReason::MaxTurns | strix_agent::StopReason::BudgetExhausted => {
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn initial_message(args: &AgentArgs) -> Option<String> {
+    if let Some(prompt) = args.prompt.as_ref().filter(|text| !text.trim().is_empty()) {
+        return Some(prompt.clone());
+    }
+    args.target
+        .as_ref()
+        .filter(|target| !target.trim().is_empty())
+        .map(|target| format!("Assess the security of this target and report the result: {target}"))
+}
+
+fn preview(content: &str) -> String {
+    const MAX: usize = 600;
+    if content.chars().count() <= MAX {
+        return content.to_owned();
+    }
+    let head: String = content.chars().take(MAX).collect();
+    format!("{head}…")
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("cannot start the async runtime: {error}"))
 }

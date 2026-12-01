@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use strix_config::ProviderSettings;
 
-use super::decorate;
+use super::{api_endpoint_urls, decorate, root_endpoint_urls, ProbeStatus};
 use crate::tokenize::TokenizeError;
 
 /// The `/version` payload of a vLLM server.
@@ -32,7 +32,7 @@ pub struct ModelEntry {
     #[serde(default)]
     pub id: String,
     /// The context window the server was started with, on builds that report it.
-    #[serde(default)]
+    #[serde(default, alias = "context_length", alias = "max_context_length")]
     pub max_model_len: Option<u32>,
 }
 
@@ -57,13 +57,19 @@ pub async fn fetch_version(
     settings: &ProviderSettings,
     timeout: Duration,
 ) -> Option<Version> {
-    let url = format!("{}/version", api_base.trim_end_matches('/'));
-    let request = decorate(http.get(url).timeout(timeout), settings);
-    let response = request.send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
+    for url in root_endpoint_urls(api_base, "/version") {
+        let request = decorate(http.get(url).timeout(timeout), settings);
+        let Ok(response) = request.send().await else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        if let Ok(version) = response.json::<Version>().await {
+            return Some(version);
+        }
     }
-    response.json::<Version>().await.ok()
+    None
 }
 
 /// Whether the server answers `/version`, which `llama.cpp` does not.
@@ -72,27 +78,50 @@ pub async fn probe(
     api_base: &str,
     settings: &ProviderSettings,
     timeout: Duration,
-) -> bool {
-    fetch_version(http, api_base, settings, timeout)
-        .await
-        .is_some()
+) -> ProbeStatus {
+    let mut last = ProbeStatus::Unreachable;
+    for url in root_endpoint_urls(api_base, "/version") {
+        let request = decorate(http.get(url).timeout(timeout), settings);
+        let Ok(response) = request.send().await else {
+            last = ProbeStatus::Unreachable;
+            continue;
+        };
+        let status = ProbeStatus::from_status(response.status().as_u16());
+        if status.is_answered() {
+            if response.json::<Version>().await.is_ok() {
+                return ProbeStatus::Answered;
+            }
+            last = ProbeStatus::Other(200);
+            continue;
+        }
+        if matches!(status, ProbeStatus::Unauthorized(_)) {
+            return status;
+        }
+        last = status;
+    }
+    last
 }
 
-/// Fetch the served models.
+/// Fetch the served models from the API prefix, then from the server root.
 pub async fn fetch_models(
     http: &reqwest::Client,
     api_base: &str,
     settings: &ProviderSettings,
     timeout: Duration,
 ) -> Option<Vec<ModelEntry>> {
-    let url = format!("{}/models", api_base.trim_end_matches('/'));
-    let request = decorate(http.get(url).timeout(timeout), settings);
-    let response = request.send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
+    for url in api_endpoint_urls(api_base, "/models") {
+        let request = decorate(http.get(url).timeout(timeout), settings);
+        let Ok(response) = request.send().await else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        if let Ok(list) = response.json::<ModelList>().await {
+            return Some(list.data);
+        }
     }
-    let list = response.json::<ModelList>().await.ok()?;
-    Some(list.data)
+    None
 }
 
 /// The context window of the configured model, from `/v1/models`.
@@ -118,32 +147,40 @@ pub async fn count_tokens(
     text: &str,
     timeout: Duration,
 ) -> Result<u64, TokenizeError> {
-    let url = format!("{}/tokenize", api_base.trim_end_matches('/'));
     let body = json!({"model": settings.model, "prompt": text});
-    let request = decorate(http.post(url).timeout(timeout).json(&body), settings);
-    let response = request
-        .send()
-        .await
-        .map_err(|error| TokenizeError::Unreachable(error.to_string()))?;
-    if !response.status().is_success() {
-        return Err(TokenizeError::Unreachable(format!(
-            "the tokenizer answered with status {}",
-            response.status().as_u16()
-        )));
+    let mut last = TokenizeError::Unreachable("no tokenizer endpoint answered".to_owned());
+    for url in root_endpoint_urls(api_base, "/tokenize") {
+        let request = decorate(http.post(url).timeout(timeout).json(&body), settings);
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                last = TokenizeError::Unreachable(error.to_string());
+                continue;
+            }
+        };
+        if !response.status().is_success() {
+            last = TokenizeError::Unreachable(format!(
+                "the tokenizer answered with status {}",
+                response.status().as_u16()
+            ));
+            continue;
+        }
+        let payload = match response.json::<TokenizeResponse>().await {
+            Ok(payload) => payload,
+            Err(error) => {
+                last = TokenizeError::Malformed(error.to_string());
+                continue;
+            }
+        };
+        if let Some(count) = payload.count {
+            return Ok(count);
+        }
+        if let Some(tokens) = payload.tokens {
+            return Ok(u64::try_from(tokens.len()).unwrap_or(u64::MAX));
+        }
+        last = TokenizeError::Malformed("the response carried neither count nor tokens".to_owned());
     }
-    let payload = response
-        .json::<TokenizeResponse>()
-        .await
-        .map_err(|error| TokenizeError::Malformed(error.to_string()))?;
-    if let Some(count) = payload.count {
-        return Ok(count);
-    }
-    if let Some(tokens) = payload.tokens {
-        return Ok(u64::try_from(tokens.len()).unwrap_or(u64::MAX));
-    }
-    Err(TokenizeError::Malformed(
-        "the response carried neither count nor tokens".to_owned(),
-    ))
+    Err(last)
 }
 
 /// Parse a context limit out of a vLLM error message.
