@@ -79,17 +79,14 @@ impl CompactionConfig {
         }
     }
 
-    /// The token budget that triggers compaction.
+    /// The token budget that triggers compaction: 75% of the context window.
     ///
-    /// A 10% safety margin covers tokenizer drift between the estimator and the
-    /// server; local chat templates and tool-call JSON tokenize tighter than
-    /// plain prose, so hitting the raw window is already too late.
+    /// The remaining 25% covers tokenizer drift, the upcoming model answer and
+    /// tool-call JSON, which tokenizes tighter than plain prose.
     #[must_use]
     pub fn trigger_tokens(&self) -> u64 {
-        let reserve = u64::from(self.buffer_tokens);
         let window = u64::from(self.context_tokens);
-        let budget = window.saturating_sub(reserve);
-        (budget.saturating_mul(9) / 10).max(u64::from(self.keep_tokens))
+        (window.saturating_mul(75) / 100).max(u64::from(self.keep_tokens))
     }
 
     /// Tokens reserved for the summary prompt itself.
@@ -401,6 +398,17 @@ mod tests {
             summary_max_tokens: 10,
         };
         assert!(!needs_compaction(&[ChatMessage::user("hi")], &config));
+    }
+
+    #[test]
+    fn the_threshold_is_75_percent_of_the_window() {
+        let config = CompactionConfig {
+            context_tokens: 131_072,
+            keep_tokens: 8_000,
+            buffer_tokens: 20_000,
+            summary_max_tokens: 4_096,
+        };
+        assert_eq!(config.trigger_tokens(), 98_304);
     }
 
     #[test]

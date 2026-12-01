@@ -1,0 +1,54 @@
+{
+  "coverage": [
+    {
+      "evidence": "The next parameter accepts an absolute URL.",
+      "outcome": "reported",
+      "risk_area": "open_redirect",
+      "surface": "logout"
+    },
+    {
+      "evidence": "Reset tokens are single use and expire in 15 minutes.",
+      "outcome": "ruled_out",
+      "risk_area": "authn",
+      "surface": "password_reset"
+    },
+    {
+      "evidence": "Upload path sanitization needs a second look.",
+      "outcome": "needs_follow_up",
+      "risk_area": "path_traversal",
+      "surface": "file_upload"
+    }
+  ],
+  "findings": [
+    {
+      "assumptions": "The target is in scope.",
+      "confidence": "high",
+      "confidence_rationale": "Reproduced twice.",
+      "counterevidence": "No counterevidence was found.",
+      "cvss_breakdown": {
+        "A": "N",
+        "AC": "H",
+        "AV": "L",
+        "C": "L",
+        "I": "N",
+        "PR": "L",
+        "S": "U",
+        "UI": "N"
+      },
+      "cwe": "CWE-601",
+      "description": "Description of Open redirect on /logout.",
+      "evidence": "Observed evidence for Open redirect on /logout.",
+      "fix_effort": "medium",
+      "impact": "Impact of Open redirect on /logout.",
+      "poc_description": "Proof of concept for Open redirect on /logout.",
+      "poc_script_code": "```bash\ncurl https://example.test/app\n```",
+      "remediation_steps": "Remediate Open redirect on /logout by validating input.",
+      "severity": "low",
+      "severity_change_conditions": "Severity drops once the fix ships.",
+      "target": "https://example.test/app",
+      "technical_analysis": "Technical analysis of Open redirect on /logout.",
+      "title": "Open redirect on /logout"
+    }
+  ],
+  "name": "coverage-mixed"
+}

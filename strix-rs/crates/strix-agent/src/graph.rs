@@ -315,6 +315,15 @@ impl AgentGraph {
         found
     }
 
+    /// Stop the root and every non-terminal node after a cancelled run.
+    pub fn stop_all(&mut self) {
+        for node in self.nodes.values_mut() {
+            if matches!(node.status, AgentStatus::Running | AgentStatus::Waiting) {
+                node.status = AgentStatus::Stopped;
+            }
+        }
+    }
+
     /// Nodes currently running or waiting.
     #[must_use]
     pub fn active(&self) -> usize {
@@ -474,6 +483,13 @@ impl GraphTools {
             |_| "root-000".to_owned(),
             |graph| graph.root_id().to_owned(),
         )
+    }
+
+    /// Mark every active node stopped after a cancelled run.
+    pub fn stop_all(&self) {
+        if let Ok(mut graph) = self.graph.lock() {
+            graph.stop_all();
+        }
     }
 
     /// Mark the root finished after the top-level loop returns.
@@ -638,14 +654,48 @@ impl GraphTool {
             .unwrap_or(300)
             .min(600);
         let reason = text(args, "reason").unwrap_or_else(|| "Waiting for agents".to_owned());
-        self.tools
-            .graph
-            .lock()
-            .map_err(|_| "agent graph is poisoned")?
-            .set_status(
-                context.agent_id.as_deref().unwrap_or("root-000"),
-                AgentStatus::Waiting,
-            );
+        let caller = context
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| self.tools.root_id());
+
+        // Children run inline in this engine. A leaf must return immediately:
+        // waiting for ancestors (which are blocked in create_agent) would hang
+        // the whole scan with no model request in flight.
+        let (inbox, active_descendants, snapshot) = {
+            let mut graph = self
+                .tools
+                .graph
+                .lock()
+                .map_err(|_| "agent graph is poisoned")?;
+            let descendants = graph.descendants(&caller);
+            let snapshot = graph.snapshot();
+            let active = descendants
+                .iter()
+                .filter(|id| {
+                    snapshot.statuses.get(*id).is_some_and(|status| {
+                        matches!(status, AgentStatus::Running | AgentStatus::Waiting)
+                    })
+                })
+                .count();
+            let inbox = graph.take_inbox(&caller);
+            (inbox, active, snapshot)
+        };
+        if inbox.is_empty() && active_descendants == 0 {
+            return Ok(json!({
+                "success": true,
+                "reason": reason,
+                "messages": [],
+                "active_agents": 0,
+                "summary": snapshot.summary(),
+                "timed_out": false,
+                "note": "No child agents are active; continue your task.",
+            }));
+        }
+
+        if let Ok(mut graph) = self.tools.graph.lock() {
+            graph.set_status(&caller, AgentStatus::Waiting);
+        }
         let started = std::time::Instant::now();
         loop {
             let (active, inbox, snapshot) = {
@@ -654,16 +704,21 @@ impl GraphTool {
                     .graph
                     .lock()
                     .map_err(|_| "agent graph is poisoned")?;
-                let active = graph.active();
-                let inbox = graph.take_inbox(context.agent_id.as_deref().unwrap_or("root-000"));
-                (active, inbox, graph.snapshot())
+                let descendants = graph.descendants(&caller);
+                let snapshot = graph.snapshot();
+                let active = descendants
+                    .iter()
+                    .filter(|id| {
+                        snapshot.statuses.get(*id).is_some_and(|status| {
+                            matches!(status, AgentStatus::Running | AgentStatus::Waiting)
+                        })
+                    })
+                    .count();
+                (active, graph.take_inbox(&caller), snapshot)
             };
             if !inbox.is_empty() || active == 0 || started.elapsed().as_secs() >= timeout {
                 if let Ok(mut graph) = self.tools.graph.lock() {
-                    graph.set_status(
-                        context.agent_id.as_deref().unwrap_or("root-000"),
-                        AgentStatus::Running,
-                    );
+                    graph.set_status(&caller, AgentStatus::Running);
                 }
                 return Ok(json!({
                     "success": true,
@@ -685,6 +740,13 @@ impl GraphTool {
     }
 
     async fn create(&self, args: &Value, context: &ToolContext) -> Result<Value, String> {
+        if context.agent_depth >= 1 {
+            return Err(
+                "nested subagents are disabled in this engine: execute the assigned task \
+                 yourself with the available tools"
+                    .to_owned(),
+            );
+        }
         let name = required(args, "name")?;
         let task = required(args, "task")?;
         let skills = args

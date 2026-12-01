@@ -1,0 +1,12 @@
+{
+  "coverage": [
+    {
+      "evidence": "No secrets found in served assets.",
+      "outcome": "no_issue_found",
+      "risk_area": "info_disclosure",
+      "surface": "static_assets"
+    }
+  ],
+  "findings": [],
+  "name": "coverage-no-issue-found"
+}

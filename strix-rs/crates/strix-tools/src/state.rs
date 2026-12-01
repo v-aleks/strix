@@ -258,28 +258,31 @@ impl SkillIndex {
     }
 
     fn load(&self, name: &str) -> Option<String> {
-        let root = self.root.as_ref()?;
         let wanted = name.trim().to_ascii_lowercase();
-        let mut stack = vec![root.clone()];
-        while let Some(path) = stack.pop() {
-            let entries = std::fs::read_dir(&path).ok()?;
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().and_then(|value| value.to_str()) == Some("md")
-                    && path
-                        .file_stem()
-                        .and_then(|value| value.to_str())
-                        .is_some_and(|stem| stem.eq_ignore_ascii_case(&wanted))
-                {
-                    return std::fs::read_to_string(&path).ok();
+        if let Some(root) = self.root.as_ref() {
+            let mut stack = vec![root.clone()];
+            while let Some(path) = stack.pop() {
+                let entries = std::fs::read_dir(&path).ok()?;
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                        continue;
+                    }
+                    if path.extension().and_then(|value| value.to_str()) == Some("md")
+                        && path
+                            .file_stem()
+                            .and_then(|value| value.to_str())
+                            .is_some_and(|stem| stem.eq_ignore_ascii_case(&wanted))
+                    {
+                        if let Ok(content) = std::fs::read_to_string(&path) {
+                            return Some(content);
+                        }
+                    }
                 }
             }
         }
-        None
+        strix_skills::load(&wanted).map(|skill| skill.content)
     }
 }
 
@@ -809,6 +812,19 @@ mod tests {
             .as_str()
             .expect("content")
             .contains("updated"));
+    }
+
+    #[test]
+    fn an_embedded_skill_loads_without_disk_files() {
+        let spec = fixture_specs().remove("load_skill").expect("schema");
+        let tool = StatefulTool::new(spec, state(), Arc::new(SkillIndex::default()));
+        let response = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(tool.invoke(&json!({"skills": ["xss"]}), &ToolContext::default()));
+        let loaded: Value = serde_json::from_str(&response.content).expect("json");
+        assert_eq!(loaded["success"], true);
+        assert!(loaded["skills"].as_str().expect("skills").contains("XSS"));
     }
 
     #[test]

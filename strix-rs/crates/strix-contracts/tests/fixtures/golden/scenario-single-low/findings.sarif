@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "invocations": [
+        {
+          "executionSuccessful": true
+        }
+      ],
+      "properties": {
+        "syntheticLocationCount": 1
+      },
+      "results": [
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "https://example.test/app",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "Missing cache-control header\n\nDescription of Missing cache-control header."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "bc0d12ac0c3883dd957450f53bdd803a301781d7a55b369c31278acb18c07771"
+          },
+          "properties": {
+            "security-severity": "3.0",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-525",
+              "id": "vuln-0001",
+              "impact": "Impact of Missing cache-control header.",
+              "poc": {
+                "description": "Proof of concept for Missing cache-control header.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate Missing cache-control header by validating input.",
+              "severity": "low",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of Missing cache-control header.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "7087e530748fa02a2477b1ba498ec715df710a4f7070d6afd5080ff571e08ac1",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-525",
+          "ruleIndex": 0
+        }
+      ],
+      "tool": {
+        "driver": {
+          "informationUri": "https://strix.ai",
+          "name": "Strix",
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "Description of Missing cache-control header."
+              },
+              "help": {
+                "markdown": "Description of Missing cache-control header.\n\nImpact of Missing cache-control header.\n\nRemediate Missing cache-control header by validating input.",
+                "text": "Description of Missing cache-control header.\n\nImpact of Missing cache-control header.\n\nRemediate Missing cache-control header by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/525.html",
+              "id": "CWE-525",
+              "name": "Missing cache-control header",
+              "properties": {
+                "security-severity": "3.0",
+                "tags": [
+                  "security",
+                  "CWE-525",
+                  "stride:I"
+                ]
+              },
+              "shortDescription": {
+                "text": "Missing cache-control header"
+              }
+            }
+          ],
+          "version": "1.7.1"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

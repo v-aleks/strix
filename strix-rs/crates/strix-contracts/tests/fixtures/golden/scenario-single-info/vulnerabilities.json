@@ -1,0 +1,34 @@
+[
+  {
+    "assumptions": "The target is in scope.",
+    "confidence": "high",
+    "confidence_rationale": "Reproduced twice.",
+    "counterevidence": "No counterevidence was found.",
+    "cvss_breakdown": {
+      "A": "N",
+      "AC": "H",
+      "AV": "L",
+      "C": "N",
+      "I": "N",
+      "PR": "H",
+      "S": "U",
+      "UI": "R"
+    },
+    "cwe": "CWE-200",
+    "description": "Description of Server version disclosure.",
+    "evidence": "Observed evidence for Server version disclosure.",
+    "finding_class": "dynamic",
+    "fix_effort": "medium",
+    "id": "vuln-0001",
+    "impact": "Impact of Server version disclosure.",
+    "poc_description": "Proof of concept for Server version disclosure.",
+    "poc_script_code": "```bash\ncurl https://example.test/app\n```",
+    "remediation_steps": "Remediate Server version disclosure by validating input.",
+    "severity": "info",
+    "severity_change_conditions": "Severity drops once the fix ships.",
+    "target": "https://example.test/app",
+    "technical_analysis": "Technical analysis of Server version disclosure.",
+    "timestamp": "<TIMESTAMP>",
+    "title": "Server version disclosure"
+  }
+]

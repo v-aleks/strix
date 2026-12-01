@@ -1,0 +1,43 @@
+[
+  {
+    "assumptions": "The target is in scope.",
+    "code_locations": [
+      {
+        "end_line": 7,
+        "file": "app/locale/профиль.py",
+        "label": "sink",
+        "snippet": "return render(profile_html)",
+        "start_line": 7
+      }
+    ],
+    "confidence": "high",
+    "confidence_rationale": "Reproduced twice.",
+    "counterevidence": "No counterevidence was found.",
+    "cvss_breakdown": {
+      "A": "N",
+      "AC": "L",
+      "AV": "N",
+      "C": "H",
+      "I": "N",
+      "PR": "L",
+      "S": "U",
+      "UI": "N"
+    },
+    "cwe": "CWE-79",
+    "description": "Description of XSS in localized profile.",
+    "evidence": "Observed evidence for XSS in localized profile.",
+    "finding_class": "dynamic",
+    "fix_effort": "medium",
+    "id": "vuln-0001",
+    "impact": "Impact of XSS in localized profile.",
+    "poc_description": "Proof of concept for XSS in localized profile.",
+    "poc_script_code": "```bash\ncurl https://example.test/app\n```",
+    "remediation_steps": "Remediate XSS in localized profile by validating input.",
+    "severity": "medium",
+    "severity_change_conditions": "Severity drops once the fix ships.",
+    "target": "https://example.test/app",
+    "technical_analysis": "Technical analysis of XSS in localized profile.",
+    "timestamp": "<TIMESTAMP>",
+    "title": "XSS in localized profile"
+  }
+]

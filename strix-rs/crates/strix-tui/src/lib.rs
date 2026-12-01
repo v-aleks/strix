@@ -11,5 +11,5 @@ pub mod state;
 pub mod theme;
 pub mod ui;
 
-pub use controller::{run, TuiConfig, TuiError, TuiOutcome};
+pub use controller::{run, AgentActivity, TuiConfig, TuiError, TuiOutcome};
 pub use state::{Pane, RunStatus, TuiState};

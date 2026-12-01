@@ -1,0 +1,4 @@
+id,title,severity,timestamp,file
+vuln-0001,IDOR on /users/{id},HIGH,<TIMESTAMP>,vulnerabilities/vuln-0001.md
+vuln-0002,CSRF on /settings,MEDIUM,<TIMESTAMP>,vulnerabilities/vuln-0002.md
+vuln-0003,Open redirect on /go,LOW,<TIMESTAMP>,vulnerabilities/vuln-0003.md

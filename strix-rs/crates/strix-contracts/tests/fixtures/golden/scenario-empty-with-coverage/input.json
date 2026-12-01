@@ -1,0 +1,18 @@
+{
+  "coverage": [
+    {
+      "evidence": "Escaped output.",
+      "outcome": "no_issue_found",
+      "risk_area": "xss",
+      "surface": "home"
+    },
+    {
+      "evidence": "Bearer required.",
+      "outcome": "no_issue_found",
+      "risk_area": "authn",
+      "surface": "api"
+    }
+  ],
+  "findings": [],
+  "name": "empty-with-coverage"
+}

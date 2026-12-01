@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "invocations": [
+        {
+          "executionSuccessful": true
+        }
+      ],
+      "properties": {
+        "syntheticLocationCount": 3
+      },
+      "results": [
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "/users/{id}",
+                  "kind": "endpoint"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "IDOR on /users/{id}\n\nDescription of IDOR on /users/{id}."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "b6d86c0bce4c479f76241971c4e10b3ad05c874d7940d387894bb3d237bdc6c8"
+          },
+          "properties": {
+            "security-severity": "8.0",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-639",
+              "endpoint": "/users/{id}",
+              "id": "vuln-0001",
+              "impact": "Impact of IDOR on /users/{id}.",
+              "method": "GET",
+              "poc": {
+                "description": "Proof of concept for IDOR on /users/{id}.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate IDOR on /users/{id} by validating input.",
+              "severity": "high",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of IDOR on /users/{id}.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "ebf1ba63c404f36a89caddaa6fe5f69242fcb30f0ba18d9b0a595b1226f560fa",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-639",
+          "ruleIndex": 0
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "/settings",
+                  "kind": "endpoint"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "CSRF on /settings\n\nDescription of CSRF on /settings."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "efc8420e6b0a479ccc2efd1c489623a690be4e4338775572a8fb5eca94a757e0"
+          },
+          "properties": {
+            "security-severity": "5.5",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-352",
+              "endpoint": "/settings",
+              "id": "vuln-0002",
+              "impact": "Impact of CSRF on /settings.",
+              "method": "POST",
+              "poc": {
+                "description": "Proof of concept for CSRF on /settings.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate CSRF on /settings by validating input.",
+              "severity": "medium",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of CSRF on /settings.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "6f1bed5a1317cb91137aee3e0d1952966789b5d09d2555dd4d96013c74135092",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-352",
+          "ruleIndex": 1
+        },
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "/go",
+                  "kind": "endpoint"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "Open redirect on /go\n\nDescription of Open redirect on /go."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "9fd00a1e18a557a14eb0441201f19ab20647f7016d10bebd77811be68ee5f0a2"
+          },
+          "properties": {
+            "security-severity": "3.0",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-601",
+              "endpoint": "/go",
+              "id": "vuln-0003",
+              "impact": "Impact of Open redirect on /go.",
+              "method": "GET",
+              "poc": {
+                "description": "Proof of concept for Open redirect on /go.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate Open redirect on /go by validating input.",
+              "severity": "low",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of Open redirect on /go.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "d5a0a71b8944723e6b5716f77ea81aafadc8af9cf952fc35253e51aecad5ffec",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-601",
+          "ruleIndex": 2
+        }
+      ],
+      "tool": {
+        "driver": {
+          "informationUri": "https://strix.ai",
+          "name": "Strix",
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Description of IDOR on /users/{id}."
+              },
+              "help": {
+                "markdown": "Description of IDOR on /users/{id}.\n\nImpact of IDOR on /users/{id}.\n\nRemediate IDOR on /users/{id} by validating input.",
+                "text": "Description of IDOR on /users/{id}.\n\nImpact of IDOR on /users/{id}.\n\nRemediate IDOR on /users/{id} by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/639.html",
+              "id": "CWE-639",
+              "name": "IDOR on /users/{id}",
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "CWE-639",
+                  "stride:E"
+                ]
+              },
+              "shortDescription": {
+                "text": "IDOR on /users/{id}"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Description of CSRF on /settings."
+              },
+              "help": {
+                "markdown": "Description of CSRF on /settings.\n\nImpact of CSRF on /settings.\n\nRemediate CSRF on /settings by validating input.",
+                "text": "Description of CSRF on /settings.\n\nImpact of CSRF on /settings.\n\nRemediate CSRF on /settings by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/352.html",
+              "id": "CWE-352",
+              "name": "CSRF on /settings",
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "CWE-352",
+                  "stride:T",
+                  "stride:S"
+                ]
+              },
+              "shortDescription": {
+                "text": "CSRF on /settings"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "Description of Open redirect on /go."
+              },
+              "help": {
+                "markdown": "Description of Open redirect on /go.\n\nImpact of Open redirect on /go.\n\nRemediate Open redirect on /go by validating input.",
+                "text": "Description of Open redirect on /go.\n\nImpact of Open redirect on /go.\n\nRemediate Open redirect on /go by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/601.html",
+              "id": "CWE-601",
+              "name": "Open redirect on /go",
+              "properties": {
+                "security-severity": "3.0",
+                "tags": [
+                  "security",
+                  "CWE-601",
+                  "stride:T",
+                  "stride:I"
+                ]
+              },
+              "shortDescription": {
+                "text": "Open redirect on /go"
+              }
+            }
+          ],
+          "version": "1.7.1"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

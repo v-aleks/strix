@@ -324,7 +324,7 @@ Report-инструменты: `create_vulnerability_report`, `create_dependency
 Golden-тест `strix-report/tests/golden_reports.rs` пересобирает все 20
 сценариев теми же входами, что Python-экспортёр, нормализует timestamps и
 `run_id` по правилам `scripts/export_golden_fixtures.py` и сравнивает JSON как
-Value, CSV и markdown как текст. Совпадение — **20/20**. `STRIX_VERSION`
+Value, CSV и markdown как текст. Совпадение — **40/40**. `STRIX_VERSION`
 зафиксирован как `1.7.1`, потому что это значение попадает в
 `tool.driver.version` SARIF.
 
@@ -340,7 +340,7 @@ cd strix
 uv run python scripts/export_golden_fixtures.py
 ```
 
-Результат: 20 сценариев + `tool-schemas.json` (43 схемы инструментов) в
+Результат: 40 сценариев + `tool-schemas.json` (43 схемы инструментов) в
 `strix-rs/crates/strix-contracts/tests/fixtures/golden/`.
 
 Сценарии покрывают: пустой скан, одну находку, находку с привязкой к коду,
@@ -425,8 +425,8 @@ TUI — часть Rust-бинарника, без Go-sidecar и без внеш
 - строка клавиш; `?` — help overlay.
 
 Клавиши: `q`/Ctrl-C — stop/quit, `p` — pause/resume, `s` — steering,
-`Tab`/Shift-Tab — фокус, `j/k`/стрелки — скролл, `g/G` — top/bottom,
-`?`/Esc — help. Мышь не поддерживается. `--ascii` и `NO_COLOR` отключают
+`a` — канал activity (все/root/субагент), `Tab`/Shift-Tab — фокус,
+`j/k`/стрелки — скролл, `g/G` — top/bottom, `?`/Esc — help. Мышь не поддерживается. `--ascii` и `NO_COLOR` отключают
 Unicode/цвета; минимальный размер 60×16.
 
 Управление агентом кооперативное: `AgentControl` проверяет команды на границах
@@ -566,9 +566,14 @@ golden-фикстуры `tool-schemas.json` дословно; CI-тест све
 
 ### 11.3 Навыки
 
-`load_skill` читает markdown-паки из `STRIX_SKILLS_DIR` (по умолчанию
-автопоиск `strix/skills` вверх от текущего каталога), находит файл по имени
-без учёта регистра, отдаёт не более 5 навыков и 50 000 символов за вызов.
+`load_skill` читает markdown-паки из `STRIX_SKILLS_DIR` или автопоиска
+`strix/skills`; если файлов нет, используется встроенный набор `strix-skills`
+(78 паков, SHA-256-контроль). Файл находится по имени/пути без учёта регистра,
+за вызов отдаётся не более 5 навыков и 50 000 символов.
+
+Полный Python system prompt встроен в `strix-agent` и рендерится `minijinja`;
+`STRIX_FULL_PROMPT=1` включает его вместо компактного локального промпта.
+`<cache_point>` вырезается перед отправкой.
 
 Остановки цикла: `Completed`, `ScanFinished`, `WaitForUser`, `MaxTurns`,
 `BudgetExhausted`, `ProviderError`, `EmptyResponse`. Сессии и компакция

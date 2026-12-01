@@ -15,11 +15,12 @@
 | `strix-agent` | цикл агента, бюджет, сессии, компакция контекста |
 | `strix-tools` | реестр инструментов, JSON-схемы, приведение аргументов |
 | `strix-runtime` | песочница Docker, рабочая папка, управление Caido |
-| `strix-report` | находки, markdown/CSV/JSON, SARIF 2.1.0, покрытие (20/20 golden) |
+| `strix-report` | находки, markdown/CSV/JSON, SARIF 2.1.0, покрытие (40/40 golden) |
 | `strix-integrations` | web-поиск/чтение и stdio MCP-клиент с dispatch-инструментами |
 | `strix-proxy` | локальный capture-store, `send_request`, list/view/repeat, sitemap, scope |
 | `strix-agent/graph` | граф агентов, coordinator-сообщения, inline child runner |
 | `strix-tui` | нативный htop-style TUI (ratatui/crossterm), без Go-sidecar |
+| `strix-skills` | 78 встроенных markdown-паков с проверкой целостности |
 | `strix-cli` | точка входа CLI (`doctor`, `scan`, `tui`, `agent`) |
 | `strix-mock-llm` | mock `llama.cpp`/`vLLM` со сценариями отказа |
 | `strix-contracts` | контрактные тесты по golden-фикстурам |
@@ -42,7 +43,7 @@ cd ..
 uv run python scripts/export_golden_fixtures.py
 ```
 
-Результат: `crates/strix-contracts/tests/fixtures/golden/` — 20 сценариев и
+Результат: `crates/strix-contracts/tests/fixtures/golden/` — 40 сценариев и
 JSON-схемы 43 инструментов агента.
 
 ## Провайдеры
@@ -72,7 +73,8 @@ cargo run -p strix-mock-llm -- --port 8000 --kind vllm --model qwen3-coder-30b
 `--run-dir`.
 
 MCP-серверы задаются `STRIX_MCP_SERVERS` (JSON-массив) или
-`STRIX_MCP_CONFIG`; веб-поиск и чтение работают без ключей.
+`STRIX_MCP_CONFIG`; веб-поиск и чтение работают без ключей. Навыки встроены в
+бинарник; `STRIX_FULL_PROMPT=1` включает полный Python system prompt.
 
 Headless-скан с полным набором артефактов и кодом возврата по находкам:
 
@@ -85,7 +87,7 @@ cargo run -p strix-cli -- scan --target https://lab.lemara.tech --scan-mode quic
 
 ```bash
 cargo run -p strix-cli -- tui --target https://lab.lemara.tech --scan-mode quick
-# q — выйти, p — пауза, s — steering, Tab — панель, ? — помощь
+# q — выйти, p — пауза, s — steering, a — канал агента, Tab — панель, ? — помощь
 ```
 
 Диалоговый цикл агента:

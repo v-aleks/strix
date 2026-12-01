@@ -1,0 +1,12 @@
+{
+  "coverage": [
+    {
+      "evidence": "The target exposes no GraphQL endpoint.",
+      "outcome": "not_applicable",
+      "risk_area": "injection",
+      "surface": "graphql"
+    }
+  ],
+  "findings": [],
+  "name": "coverage-not-applicable"
+}

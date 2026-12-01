@@ -1,0 +1,493 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "invocations": [
+        {
+          "executionSuccessful": true
+        }
+      ],
+      "properties": {
+        "syntheticLocationCount": 6
+      },
+      "results": [
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "https://example.test/app",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "Finding one\n\nDescription of Finding one."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "9a499c689e8e5cc81b05976127a836ce96c0c1707780d100c38b76fc3ac1bd3f"
+          },
+          "properties": {
+            "security-severity": "8.0",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-89",
+              "id": "vuln-0001",
+              "impact": "Impact of Finding one.",
+              "poc": {
+                "description": "Proof of concept for Finding one.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate Finding one by validating input.",
+              "severity": "high",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of Finding one.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "92824aac7e9bd8bff0e52d2f83222a1bb649b2c722dc54a513c318578866d51f",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-89",
+          "ruleIndex": 0
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "https://example.test/app",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "Finding two\n\nDescription of Finding two."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "edb36081a359da5c563631a9ffacda3f094667ed2e6b281655509f72f2317b20"
+          },
+          "properties": {
+            "security-severity": "5.5",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-79",
+              "id": "vuln-0002",
+              "impact": "Impact of Finding two.",
+              "poc": {
+                "description": "Proof of concept for Finding two.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate Finding two by validating input.",
+              "severity": "medium",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of Finding two.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "d422bcd62bb9abf4ce0507b91c5e913a4ac3289c68e5e45337877be3c42ee116",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-79",
+          "ruleIndex": 1
+        },
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "https://example.test/app",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "Finding three\n\nDescription of Finding three."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "50b27b216cddfd6013e64b6277719dd5c14fe75f76a31cb8e11e9a1a46461805"
+          },
+          "properties": {
+            "security-severity": "3.0",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-200",
+              "id": "vuln-0003",
+              "impact": "Impact of Finding three.",
+              "poc": {
+                "description": "Proof of concept for Finding three.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate Finding three by validating input.",
+              "severity": "low",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of Finding three.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "c6cc0556b86a32ca894e0ff79b3b6c6696aa5bfad54292cd0b356e76ceb103a2",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-200",
+          "ruleIndex": 2
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "https://example.test/app",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "Finding four\n\nDescription of Finding four."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "6a1a8e384eaf67a31b1bbb350c219309f020b311f1a76dc2a407eeae692e50d4"
+          },
+          "properties": {
+            "security-severity": "9.5",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-94",
+              "id": "vuln-0004",
+              "impact": "Impact of Finding four.",
+              "poc": {
+                "description": "Proof of concept for Finding four.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate Finding four by validating input.",
+              "severity": "critical",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of Finding four.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "b1c0eddca34ae642fc651f2df48b164d185ef7aa320a72b8348f217e1a9ad78e",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-94",
+          "ruleIndex": 3
+        },
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "https://example.test/app",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "Finding five\n\nDescription of Finding five."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "559aea145ec15f9fd4449a58a3a86a87af7f8d01907df864a57143bf85f34372"
+          },
+          "properties": {
+            "security-severity": "1.0",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-693",
+              "id": "vuln-0005",
+              "impact": "Impact of Finding five.",
+              "poc": {
+                "description": "Proof of concept for Finding five.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate Finding five by validating input.",
+              "severity": "info",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of Finding five.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "6799dbde3ff476899df2b1122a838588ff1202c4826b3f7269ffbdb2014cd018",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-693",
+          "ruleIndex": 4
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "https://example.test/app",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "Finding six\n\nDescription of Finding six."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "6af081af19e2e740ddde48f55f9ee7183e2cbbccd7979e8f1462b20541241c0b"
+          },
+          "properties": {
+            "security-severity": "5.5",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-352",
+              "id": "vuln-0006",
+              "impact": "Impact of Finding six.",
+              "poc": {
+                "description": "Proof of concept for Finding six.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate Finding six by validating input.",
+              "severity": "medium",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of Finding six.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "c3deea5a7758e13da15449d24161d49555566dd5d9820aea8234bd02d4c120a4",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-352",
+          "ruleIndex": 5
+        }
+      ],
+      "tool": {
+        "driver": {
+          "informationUri": "https://strix.ai",
+          "name": "Strix",
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Description of Finding one."
+              },
+              "help": {
+                "markdown": "Description of Finding one.\n\nImpact of Finding one.\n\nRemediate Finding one by validating input.",
+                "text": "Description of Finding one.\n\nImpact of Finding one.\n\nRemediate Finding one by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/89.html",
+              "id": "CWE-89",
+              "name": "Finding one",
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "CWE-89",
+                  "stride:T"
+                ]
+              },
+              "shortDescription": {
+                "text": "Finding one"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Description of Finding two."
+              },
+              "help": {
+                "markdown": "Description of Finding two.\n\nImpact of Finding two.\n\nRemediate Finding two by validating input.",
+                "text": "Description of Finding two.\n\nImpact of Finding two.\n\nRemediate Finding two by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/79.html",
+              "id": "CWE-79",
+              "name": "Finding two",
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "CWE-79",
+                  "stride:T",
+                  "stride:I"
+                ]
+              },
+              "shortDescription": {
+                "text": "Finding two"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "Description of Finding three."
+              },
+              "help": {
+                "markdown": "Description of Finding three.\n\nImpact of Finding three.\n\nRemediate Finding three by validating input.",
+                "text": "Description of Finding three.\n\nImpact of Finding three.\n\nRemediate Finding three by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/200.html",
+              "id": "CWE-200",
+              "name": "Finding three",
+              "properties": {
+                "security-severity": "3.0",
+                "tags": [
+                  "security",
+                  "CWE-200",
+                  "stride:I"
+                ]
+              },
+              "shortDescription": {
+                "text": "Finding three"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Description of Finding four."
+              },
+              "help": {
+                "markdown": "Description of Finding four.\n\nImpact of Finding four.\n\nRemediate Finding four by validating input.",
+                "text": "Description of Finding four.\n\nImpact of Finding four.\n\nRemediate Finding four by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/94.html",
+              "id": "CWE-94",
+              "name": "Finding four",
+              "properties": {
+                "security-severity": "9.5",
+                "tags": [
+                  "security",
+                  "CWE-94",
+                  "stride:T",
+                  "stride:E"
+                ]
+              },
+              "shortDescription": {
+                "text": "Finding four"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "Description of Finding five."
+              },
+              "help": {
+                "markdown": "Description of Finding five.\n\nImpact of Finding five.\n\nRemediate Finding five by validating input.",
+                "text": "Description of Finding five.\n\nImpact of Finding five.\n\nRemediate Finding five by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/693.html",
+              "id": "CWE-693",
+              "name": "Finding five",
+              "properties": {
+                "security-severity": "1.0",
+                "tags": [
+                  "security",
+                  "CWE-693",
+                  "stride:T",
+                  "stride:I"
+                ]
+              },
+              "shortDescription": {
+                "text": "Finding five"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Description of Finding six."
+              },
+              "help": {
+                "markdown": "Description of Finding six.\n\nImpact of Finding six.\n\nRemediate Finding six by validating input.",
+                "text": "Description of Finding six.\n\nImpact of Finding six.\n\nRemediate Finding six by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/352.html",
+              "id": "CWE-352",
+              "name": "Finding six",
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "CWE-352",
+                  "stride:T",
+                  "stride:S"
+                ]
+              },
+              "shortDescription": {
+                "text": "Finding six"
+              }
+            }
+          ],
+          "version": "1.7.1"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

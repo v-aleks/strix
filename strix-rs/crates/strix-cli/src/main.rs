@@ -4,6 +4,7 @@
 //! configuration, and `strix agent`, which runs the agent loop against it. The
 //! scan CLI itself arrives with a later phase.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -26,6 +27,8 @@ struct CliChildRunner {
     settings: Settings,
     config: AgentConfig,
     registry: ToolRegistry,
+    log: Arc<std::sync::Mutex<Option<std::fs::File>>>,
+    activity: Option<tokio::sync::mpsc::UnboundedSender<strix_tui::AgentActivity>>,
 }
 
 #[async_trait]
@@ -40,7 +43,17 @@ impl ChildRunner for CliChildRunner {
         );
         let client = self.client.clone();
         let settings = self.settings.clone();
-        let config = self.config.clone();
+        let mut config = self.config.clone();
+        let log = Arc::clone(&self.log);
+        let activity = self.activity.clone();
+        let agent_id = spec.id.clone();
+        let agent_name = spec.name.clone();
+        config.system_prompt.push_str(
+            "\n\nYou are a SUBAGENT, not the root orchestrator. Execute the assigned task \
+             yourself using the available tools. Do not call create_agent: nested subagents \
+             are disabled. When the task is done, call finish_scan with a report of what you \
+             actually observed.",
+        );
         let registry = self.registry.clone();
         let id = spec.id.clone();
         let depth = spec.depth;
@@ -53,7 +66,46 @@ impl ChildRunner for CliChildRunner {
                 let mut child = Agent::new(client, settings, config)
                     .with_registry(registry)
                     .with_agent_identity(id, depth);
-                child.run(ChatMessage::user(input), &|_event| {}).await
+                let sink = move |event: &AgentEvent| {
+                    if let Some(sender) = activity.as_ref() {
+                        let _ = sender.send(strix_tui::AgentActivity {
+                            agent_id: agent_id.clone(),
+                            agent_name: agent_name.clone(),
+                            event: event.clone(),
+                        });
+                    }
+                    let Ok(mut guard) = log.lock() else {
+                        return;
+                    };
+                    let Some(file) = guard.as_mut() else {
+                        return;
+                    };
+                    let line = match event {
+                        AgentEvent::TurnStarted(turn) => format!("turn {}", turn + 1),
+                        AgentEvent::AssistantText(text) => {
+                            format!("text {}", preview(text))
+                        }
+                        AgentEvent::ToolCall { name, arguments } => {
+                            format!("tool {name} {}", preview(arguments))
+                        }
+                        AgentEvent::ToolResult {
+                            name,
+                            success,
+                            content,
+                        } => format!(
+                            "result {name} [{}] {}",
+                            if *success { "ok" } else { "error" },
+                            preview(content)
+                        ),
+                        AgentEvent::Usage(_) => return,
+                        AgentEvent::Steered { text } => format!("steer {text}"),
+                        AgentEvent::Compacted { before, after } => {
+                            format!("compaction {before}->{after}")
+                        }
+                    };
+                    let _ = writeln!(file, "{agent_id} {agent_name} {line}");
+                };
+                child.run(ChatMessage::user(input), &sink).await
             });
             Ok::<ChildOutcome, String>(ChildOutcome {
                 success: matches!(
@@ -551,9 +603,19 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         .context_window
         .unwrap_or_else(|| settings.context_window());
     let mut config = AgentConfig::from_settings(&settings)
-        .with_system_prompt(system)
+        .with_system_prompt(system.clone())
         .with_context_tokens(context_tokens)
         .interactive(args.interactive);
+    if args.system.is_none() && std::env::var("STRIX_FULL_PROMPT").is_ok_and(|value| value == "1") {
+        if let Some(prompt) = strix_agent::prompt::render_full_prompt(
+            args.interactive,
+            args.target.as_deref(),
+            true,
+            false,
+        ) {
+            config.system_prompt = prompt;
+        }
+    }
     if let Some(max_turns) = args.max_turns {
         config = config.with_max_turns(max_turns);
     }
@@ -723,11 +785,27 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
     mcp.register_into(&mut registry);
     let graph_tools = strix_agent::graph::GraphTools::new("Root Agent");
     graph_tools.register_into(&mut registry);
+    let _ = std::fs::create_dir_all(&report_dir);
+    let (activity_tx, activity_rx) = if args.tui {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        (Some(sender), Some(receiver))
+    } else {
+        (None, None)
+    };
+    let child_log = Arc::new(std::sync::Mutex::new(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(report_dir.join("agents.log"))
+            .ok(),
+    ));
     graph_tools.set_runner(Arc::new(CliChildRunner {
         client: client.clone(),
         settings: settings.clone(),
         config: config.clone(),
         registry: registry.clone(),
+        log: child_log,
+        activity: activity_tx.clone(),
     }));
     let root_id = graph_tools.root_id();
     let state_registry = registry.clone();
@@ -806,6 +884,7 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
             Arc::clone(&report_state),
             graph_tools.clone(),
             config,
+            activity_rx,
         ) {
             Ok(outcome) => strix_agent::RunOutcome {
                 stop: outcome.stop,
@@ -821,7 +900,7 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
                         eprintln!("warning: could not write report artifacts: {save_error}");
                     }
                 }
-                graph_tools.complete_root(false);
+                graph_tools.stop_all();
                 if let Ok(json) = serde_json::to_string_pretty(&graph_tools.snapshot_value()) {
                     let _ = std::fs::write(report_dir.join("agent_graph.json"), json);
                 }
@@ -874,10 +953,17 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         }
     }
 
-    graph_tools.complete_root(matches!(
-        outcome.stop,
-        strix_agent::StopReason::Completed | strix_agent::StopReason::ScanFinished
-    ));
+    match outcome.stop {
+        strix_agent::StopReason::Cancelled
+        | strix_agent::StopReason::ProviderError
+        | strix_agent::StopReason::EmptyResponse => graph_tools.stop_all(),
+        strix_agent::StopReason::Completed | strix_agent::StopReason::ScanFinished => {
+            graph_tools.complete_root(true);
+        }
+        strix_agent::StopReason::WaitForUser
+        | strix_agent::StopReason::MaxTurns
+        | strix_agent::StopReason::BudgetExhausted => graph_tools.complete_root(false),
+    }
     if let Ok(json) = serde_json::to_string_pretty(&graph_tools.snapshot_value()) {
         let _ = std::fs::write(report_dir.join("agent_graph.json"), json);
     }

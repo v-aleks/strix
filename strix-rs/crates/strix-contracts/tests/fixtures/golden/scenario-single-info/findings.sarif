@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "invocations": [
+        {
+          "executionSuccessful": true
+        }
+      ],
+      "properties": {
+        "syntheticLocationCount": 1
+      },
+      "results": [
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "SECURITY.md"
+                }
+              }
+            },
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "https://example.test/app",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "message": {
+            "text": "Server version disclosure\n\nDescription of Server version disclosure."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "a02a4de2dba5259a7220aebfef21bdac3d122ee1279c68421b29549eb3f1b09d"
+          },
+          "properties": {
+            "security-severity": "1.0",
+            "strix": {
+              "confidence": "high",
+              "confidence_rationale": "Reproduced twice.",
+              "counterevidence": "No counterevidence was found.",
+              "cwe": "CWE-200",
+              "id": "vuln-0001",
+              "impact": "Impact of Server version disclosure.",
+              "poc": {
+                "description": "Proof of concept for Server version disclosure.",
+                "script_available": true
+              },
+              "remediation_steps": "Remediate Server version disclosure by validating input.",
+              "severity": "info",
+              "severity_change_conditions": "Severity drops once the fix ships.",
+              "target": "https://example.test/app",
+              "technical_analysis": "Technical analysis of Server version disclosure.",
+              "timestamp": "<TIMESTAMP>"
+            },
+            "strix_vuln_class_hash": "f3b05cd71c2504137198793bf540d29c5d7d083678feddd7ef335b476ae298ce",
+            "synthetic_location": true
+          },
+          "ruleId": "CWE-200",
+          "ruleIndex": 0
+        }
+      ],
+      "tool": {
+        "driver": {
+          "informationUri": "https://strix.ai",
+          "name": "Strix",
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "Description of Server version disclosure."
+              },
+              "help": {
+                "markdown": "Description of Server version disclosure.\n\nImpact of Server version disclosure.\n\nRemediate Server version disclosure by validating input.",
+                "text": "Description of Server version disclosure.\n\nImpact of Server version disclosure.\n\nRemediate Server version disclosure by validating input."
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/200.html",
+              "id": "CWE-200",
+              "name": "Server version disclosure",
+              "properties": {
+                "security-severity": "1.0",
+                "tags": [
+                  "security",
+                  "CWE-200",
+                  "stride:I"
+                ]
+              },
+              "shortDescription": {
+                "text": "Server version disclosure"
+              }
+            }
+          ],
+          "version": "1.7.1"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

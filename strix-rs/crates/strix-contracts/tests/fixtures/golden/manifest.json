@@ -4,7 +4,8 @@
       "artifacts": [
         "run.json",
         "findings.sarif",
-        "coverage.json"
+        "coverage.json",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "A clean scan still writes every artifact, including an empty SARIF.",
@@ -18,7 +19,8 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "One critical finding with a CWE.",
@@ -32,7 +34,8 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "A finding anchored to a source location.",
@@ -47,7 +50,8 @@
         "coverage.json",
         "vulnerabilities.csv",
         "vulnerabilities/vuln-0001.md",
-        "vulnerabilities/vuln-0002.md"
+        "vulnerabilities/vuln-0002.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "Two findings of the same class must not collapse into one.",
@@ -62,7 +66,8 @@
         "coverage.json",
         "vulnerabilities.csv",
         "vulnerabilities/vuln-0001.md",
-        "vulnerabilities/vuln-0002.md"
+        "vulnerabilities/vuln-0002.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "Endpoint-anchored findings carry method and route.",
@@ -80,7 +85,8 @@
         "vulnerabilities/vuln-0002.md",
         "vulnerabilities/vuln-0003.md",
         "vulnerabilities/vuln-0004.md",
-        "vulnerabilities/vuln-0005.md"
+        "vulnerabilities/vuln-0005.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "Every severity level appears at least once.",
@@ -94,7 +100,8 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "A dependency finding with contextual metadata.",
@@ -108,7 +115,8 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "A CSV-formula-looking title must be escaped in the CSV index.",
@@ -122,7 +130,8 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "Backticks in a title must not break the markdown fence.",
@@ -136,7 +145,8 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 1,
       "description": "A scan that recorded one covered surface.",
@@ -147,7 +157,8 @@
       "artifacts": [
         "run.json",
         "findings.sarif",
-        "coverage.json"
+        "coverage.json",
+        "input.json"
       ],
       "coverage_count": 1,
       "description": "A surface that was reviewed and ruled out.",
@@ -158,7 +169,8 @@
       "artifacts": [
         "run.json",
         "findings.sarif",
-        "coverage.json"
+        "coverage.json",
+        "input.json"
       ],
       "coverage_count": 1,
       "description": "A surface that does not apply to this target.",
@@ -169,7 +181,8 @@
       "artifacts": [
         "run.json",
         "findings.sarif",
-        "coverage.json"
+        "coverage.json",
+        "input.json"
       ],
       "coverage_count": 1,
       "description": "A surface that needs more work.",
@@ -180,7 +193,8 @@
       "artifacts": [
         "run.json",
         "findings.sarif",
-        "coverage.json"
+        "coverage.json",
+        "input.json"
       ],
       "coverage_count": 1,
       "description": "A surface with nothing to report.",
@@ -194,7 +208,8 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 3,
       "description": "Several coverage entries with different outcomes.",
@@ -208,7 +223,8 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "A code location that carries a proposed fix.",
@@ -222,7 +238,8 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "One finding spanning two source files.",
@@ -236,7 +253,8 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "A finding with neither CWE nor source location.",
@@ -252,7 +270,8 @@
         "vulnerabilities.csv",
         "vulnerabilities/vuln-0001.md",
         "vulnerabilities/vuln-0002.md",
-        "vulnerabilities/vuln-0003.md"
+        "vulnerabilities/vuln-0003.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "Dynamic and dependency findings in one run.",
@@ -266,12 +285,316 @@
         "findings.sarif",
         "coverage.json",
         "vulnerabilities.csv",
-        "vulnerabilities/vuln-0001.md"
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
       ],
       "coverage_count": 0,
       "description": "A long title must survive the markdown and CSV writers.",
       "finding_count": 1,
       "name": "long-title"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "vulnerabilities/vuln-0002.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "Two critical findings of different classes.",
+      "finding_count": 2,
+      "name": "two-critical-findings"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "A finding carrying both CWE and CVE identifiers.",
+      "finding_count": 1,
+      "name": "finding-with-cve-and-cwe"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "A bare CWE number must normalize to CWE-22.",
+      "finding_count": 1,
+      "name": "cwe-bare-number"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "A CVE-only finding falls back to the CVE rule id.",
+      "finding_count": 1,
+      "name": "cve-only-finding"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "An endpoint anchor without an HTTP method.",
+      "finding_count": 1,
+      "name": "endpoint-without-method"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "A Cyrillic title survives markdown and CSV.",
+      "finding_count": 1,
+      "name": "unicode-title"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "Control characters in a title are collapsed.",
+      "finding_count": 1,
+      "name": "title-with-newlines"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "Quotes must be CSV-escaped and survive markdown.",
+      "finding_count": 1,
+      "name": "title-with-quotes"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "A dependency finding without a CWE.",
+      "finding_count": 1,
+      "name": "dependency-without-cwe"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "vulnerabilities/vuln-0002.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "Two dependency findings in one run.",
+      "finding_count": 2,
+      "name": "two-dependencies"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 5,
+      "description": "Every coverage outcome in one document.",
+      "finding_count": 1,
+      "name": "coverage-all-outcomes"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "findings.sarif",
+        "coverage.json",
+        "input.json"
+      ],
+      "coverage_count": 2,
+      "description": "Two follow-up gaps and no findings.",
+      "finding_count": 0,
+      "name": "coverage-two-gaps"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "A finding whose evidence is long.",
+      "finding_count": 1,
+      "name": "long-evidence"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "A code location with a non-ASCII path.",
+      "finding_count": 1,
+      "name": "code-location-with-unicode"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "An info finding anchored to source.",
+      "finding_count": 1,
+      "name": "info-with-code-location"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "vulnerabilities/vuln-0002.md",
+        "vulnerabilities/vuln-0003.md",
+        "vulnerabilities/vuln-0004.md",
+        "vulnerabilities/vuln-0005.md",
+        "vulnerabilities/vuln-0006.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "Six findings across every severity.",
+      "finding_count": 6,
+      "name": "many-findings"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "findings.sarif",
+        "coverage.json",
+        "input.json"
+      ],
+      "coverage_count": 2,
+      "description": "A clean scan with two covered surfaces.",
+      "finding_count": 0,
+      "name": "empty-with-coverage"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "A single low-severity finding.",
+      "finding_count": 1,
+      "name": "single-low"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "A single informational finding.",
+      "finding_count": 1,
+      "name": "single-info"
+    },
+    {
+      "artifacts": [
+        "run.json",
+        "vulnerabilities.json",
+        "findings.sarif",
+        "coverage.json",
+        "vulnerabilities.csv",
+        "vulnerabilities/vuln-0001.md",
+        "vulnerabilities/vuln-0002.md",
+        "vulnerabilities/vuln-0003.md",
+        "input.json"
+      ],
+      "coverage_count": 0,
+      "description": "Three endpoint findings with methods.",
+      "finding_count": 3,
+      "name": "three-endpoints"
     },
     {
       "name": "tool-schemas",

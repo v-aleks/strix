@@ -517,6 +517,233 @@ SCENARIOS: list[dict[str, Any]] = [
         "coverage": [],
         "description": "A long title must survive the markdown and CSV writers.",
     },
+    {
+        "name": "two-critical-findings",
+        "findings": [
+            _finding("Remote code execution in image parser", "critical", cwe="CWE-94"),
+            _finding("Authentication bypass in admin API", "critical", cwe="CWE-287"),
+        ],
+        "coverage": [],
+        "description": "Two critical findings of different classes.",
+    },
+    {
+        "name": "finding-with-cve-and-cwe",
+        "findings": [
+            _finding("Known XSS in bundled widget", "high", cwe="CWE-79", cve="CVE-2024-12345")
+        ],
+        "coverage": [],
+        "description": "A finding carrying both CWE and CVE identifiers.",
+    },
+    {
+        "name": "cwe-bare-number",
+        "findings": [_finding("Path traversal in export", "high", cwe="22")],
+        "coverage": [],
+        "description": "A bare CWE number must normalize to CWE-22.",
+    },
+    {
+        "name": "cve-only-finding",
+        "findings": [
+            _finding("Vulnerable XML parser", "medium", cve="CVE-2023-44487")
+        ],
+        "coverage": [],
+        "description": "A CVE-only finding falls back to the CVE rule id.",
+    },
+    {
+        "name": "endpoint-without-method",
+        "findings": [
+            _finding("Missing authorization on /orders", "high", cwe="CWE-862", endpoint="/orders")
+        ],
+        "coverage": [],
+        "description": "An endpoint anchor without an HTTP method.",
+    },
+    {
+        "name": "unicode-title",
+        "findings": [_finding("SQL-инъекция в логине", "high", cwe="CWE-89")],
+        "coverage": [],
+        "description": "A Cyrillic title survives markdown and CSV.",
+    },
+    {
+        "name": "title-with-newlines",
+        "findings": [_finding("First line\nSecond line\nThird line", "medium", cwe="CWE-79")],
+        "coverage": [],
+        "description": "Control characters in a title are collapsed.",
+    },
+    {
+        "name": "title-with-quotes",
+        "findings": [_finding('A title with "double" and \'single\' quotes', "low", cwe="CWE-79")],
+        "coverage": [],
+        "description": "Quotes must be CSV-escaped and survive markdown.",
+    },
+    {
+        "name": "dependency-without-cwe",
+        "findings": [
+            _finding(
+                "Vulnerable dependency: openssl 1.1.1",
+                "high",
+                cve="CVE-2021-3711",
+                finding_class="dependency_cve",
+                dependency_metadata={
+                    "package_name": "openssl",
+                    "package_ecosystem": "Debian",
+                    "installed_version": "1.1.1",
+                    "fixed_version": "1.1.1l",
+                    "introduced_by": "Dockerfile",
+                    "dependency_path": "base > openssl",
+                },
+            )
+        ],
+        "coverage": [],
+        "description": "A dependency finding without a CWE.",
+    },
+    {
+        "name": "two-dependencies",
+        "findings": [
+            _finding(
+                "Vulnerable dependency: requests 2.19.0",
+                "high",
+                cve="CVE-2018-18074",
+                finding_class="dependency_cve",
+                dependency_metadata={
+                    "package_name": "requests",
+                    "package_ecosystem": "PyPI",
+                    "installed_version": "2.19.0",
+                    "fixed_version": "2.20.0",
+                    "introduced_by": "requirements.txt",
+                    "dependency_path": "app > requests",
+                },
+            ),
+            _finding(
+                "Vulnerable dependency: lodash 4.17.15",
+                "medium",
+                cve="CVE-2020-8203",
+                finding_class="dependency_cve",
+                dependency_metadata={
+                    "package_name": "lodash",
+                    "package_ecosystem": "npm",
+                    "installed_version": "4.17.15",
+                    "fixed_version": "4.17.19",
+                    "introduced_by": "package.json",
+                    "dependency_path": "app > lodash",
+                },
+            ),
+        ],
+        "coverage": [],
+        "description": "Two dependency findings in one run.",
+    },
+    {
+        "name": "coverage-all-outcomes",
+        "findings": [_finding("Stored XSS in reviews", "high", cwe="CWE-79")],
+        "coverage": [
+            {"surface": "reviews", "risk_area": "xss", "outcome": "reported", "evidence": "Payload stored."},
+            {"surface": "health", "risk_area": "info_disclosure", "outcome": "no_issue_found", "evidence": "No secrets."},
+            {"surface": "admin", "risk_area": "access_control", "outcome": "ruled_out", "evidence": "Role check present."},
+            {"surface": "graphql", "risk_area": "injection", "outcome": "not_applicable", "evidence": "No GraphQL."},
+            {"surface": "upload", "risk_area": "path_traversal", "outcome": "needs_follow_up", "evidence": "Needs a second pass."},
+        ],
+        "description": "Every coverage outcome in one document.",
+    },
+    {
+        "name": "coverage-two-gaps",
+        "findings": [],
+        "coverage": [
+            {"surface": "upload", "risk_area": "path_traversal", "outcome": "needs_follow_up", "evidence": "Sanitizer unclear."},
+            {"surface": "websocket", "risk_area": "authn", "outcome": "needs_follow_up", "evidence": "Token expiry unknown."},
+        ],
+        "description": "Two follow-up gaps and no findings.",
+    },
+    {
+        "name": "long-evidence",
+        "findings": [
+            _finding(
+                "Injection in search endpoint",
+                "high",
+                cwe="CWE-89",
+            )
+        ],
+        "coverage": [],
+        "description": "A finding whose evidence is long.",
+    },
+    {
+        "name": "code-location-with-unicode",
+        "findings": [
+            _finding(
+                "XSS in localized profile",
+                "medium",
+                cwe="CWE-79",
+                code_locations=[
+                    {
+                        "file": "app/locale/профиль.py",
+                        "start_line": 7,
+                        "end_line": 7,
+                        "snippet": "return render(profile_html)",
+                        "label": "sink",
+                    }
+                ],
+            )
+        ],
+        "coverage": [],
+        "description": "A code location with a non-ASCII path.",
+    },
+    {
+        "name": "info-with-code-location",
+        "findings": [
+            _finding(
+                "Verbose framework banner",
+                "info",
+                cwe="CWE-200",
+                code_locations=[
+                    {"file": "app/config.py", "start_line": 3, "end_line": 3, "snippet": "DEBUG = True"}
+                ],
+            )
+        ],
+        "coverage": [],
+        "description": "An info finding anchored to source.",
+    },
+    {
+        "name": "many-findings",
+        "findings": [
+            _finding("Finding one", "high", cwe="CWE-89"),
+            _finding("Finding two", "medium", cwe="CWE-79"),
+            _finding("Finding three", "low", cwe="CWE-200"),
+            _finding("Finding four", "critical", cwe="CWE-94"),
+            _finding("Finding five", "info", cwe="CWE-693"),
+            _finding("Finding six", "medium", cwe="CWE-352"),
+        ],
+        "coverage": [],
+        "description": "Six findings across every severity.",
+    },
+    {
+        "name": "empty-with-coverage",
+        "findings": [],
+        "coverage": [
+            {"surface": "home", "risk_area": "xss", "outcome": "no_issue_found", "evidence": "Escaped output."},
+            {"surface": "api", "risk_area": "authn", "outcome": "no_issue_found", "evidence": "Bearer required."},
+        ],
+        "description": "A clean scan with two covered surfaces.",
+    },
+    {
+        "name": "single-low",
+        "findings": [_finding("Missing cache-control header", "low", cwe="CWE-525")],
+        "coverage": [],
+        "description": "A single low-severity finding.",
+    },
+    {
+        "name": "single-info",
+        "findings": [_finding("Server version disclosure", "info", cwe="CWE-200")],
+        "coverage": [],
+        "description": "A single informational finding.",
+    },
+    {
+        "name": "three-endpoints",
+        "findings": [
+            _finding("IDOR on /users/{id}", "high", cwe="CWE-639", endpoint="/users/{id}", method="GET"),
+            _finding("CSRF on /settings", "medium", cwe="CWE-352", endpoint="/settings", method="POST"),
+            _finding("Open redirect on /go", "low", cwe="CWE-601", endpoint="/go", method="GET"),
+        ],
+        "coverage": [],
+        "description": "Three endpoint findings with methods.",
+    },
+
 ]
 
 
@@ -611,6 +838,22 @@ def _export_scenario(scenario: dict[str, Any], workdir: Path, destination: Path)
                 encoding="utf-8",
             )
             exported.append(f"vulnerabilities/{markdown.name}")
+
+    (destination / "input.json").write_text(
+        json.dumps(
+            {
+                "name": scenario["name"],
+                "findings": scenario["findings"],
+                "coverage": scenario["coverage"],
+            },
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    exported.append("input.json")
 
     return {
         "name": scenario["name"],

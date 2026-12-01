@@ -1,0 +1,66 @@
+{
+  "coverage": [
+    {
+      "evidence": "Payload stored.",
+      "outcome": "reported",
+      "risk_area": "xss",
+      "surface": "reviews"
+    },
+    {
+      "evidence": "No secrets.",
+      "outcome": "no_issue_found",
+      "risk_area": "info_disclosure",
+      "surface": "health"
+    },
+    {
+      "evidence": "Role check present.",
+      "outcome": "ruled_out",
+      "risk_area": "access_control",
+      "surface": "admin"
+    },
+    {
+      "evidence": "No GraphQL.",
+      "outcome": "not_applicable",
+      "risk_area": "injection",
+      "surface": "graphql"
+    },
+    {
+      "evidence": "Needs a second pass.",
+      "outcome": "needs_follow_up",
+      "risk_area": "path_traversal",
+      "surface": "upload"
+    }
+  ],
+  "findings": [
+    {
+      "assumptions": "The target is in scope.",
+      "confidence": "high",
+      "confidence_rationale": "Reproduced twice.",
+      "counterevidence": "No counterevidence was found.",
+      "cvss_breakdown": {
+        "A": "N",
+        "AC": "L",
+        "AV": "N",
+        "C": "H",
+        "I": "H",
+        "PR": "N",
+        "S": "U",
+        "UI": "N"
+      },
+      "cwe": "CWE-79",
+      "description": "Description of Stored XSS in reviews.",
+      "evidence": "Observed evidence for Stored XSS in reviews.",
+      "fix_effort": "medium",
+      "impact": "Impact of Stored XSS in reviews.",
+      "poc_description": "Proof of concept for Stored XSS in reviews.",
+      "poc_script_code": "```bash\ncurl https://example.test/app\n```",
+      "remediation_steps": "Remediate Stored XSS in reviews by validating input.",
+      "severity": "high",
+      "severity_change_conditions": "Severity drops once the fix ships.",
+      "target": "https://example.test/app",
+      "technical_analysis": "Technical analysis of Stored XSS in reviews.",
+      "title": "Stored XSS in reviews"
+    }
+  ],
+  "name": "coverage-all-outcomes"
+}

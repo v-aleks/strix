@@ -1,0 +1,12 @@
+{
+  "coverage": [
+    {
+      "evidence": "Token expiry behaviour could not be observed.",
+      "outcome": "needs_follow_up",
+      "risk_area": "authn",
+      "surface": "websocket"
+    }
+  ],
+  "findings": [],
+  "name": "coverage-needs-follow-up"
+}

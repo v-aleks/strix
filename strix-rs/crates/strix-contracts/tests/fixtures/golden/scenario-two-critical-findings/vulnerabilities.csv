@@ -1,0 +1,3 @@
+id,title,severity,timestamp,file
+vuln-0001,Remote code execution in image parser,CRITICAL,<TIMESTAMP>,vulnerabilities/vuln-0001.md
+vuln-0002,Authentication bypass in admin API,CRITICAL,<TIMESTAMP>,vulnerabilities/vuln-0002.md

@@ -18,7 +18,6 @@ strix-llm = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
 chrono = { workspace = true }
-unicode-width = { workspace = true }
 
 [dev-dependencies]
 strix-mock-llm = { path = "../strix-mock-llm" }

@@ -8,6 +8,7 @@ members = [
     "crates/strix-runtime",
     "crates/strix-report",
     "crates/strix-integrations",
+    "crates/strix-skills",
     "crates/strix-proxy",
     "crates/strix-tui",
     "crates/strix-cli",
@@ -52,6 +53,7 @@ strix-tools = { path = "crates/strix-tools" }
 strix-runtime = { path = "crates/strix-runtime" }
 strix-report = { path = "crates/strix-report" }
 strix-integrations = { path = "crates/strix-integrations" }
+strix-skills = { path = "crates/strix-skills" }
 strix-proxy = { path = "crates/strix-proxy" }
 strix-tui = { path = "crates/strix-tui" }
 

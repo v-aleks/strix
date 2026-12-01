@@ -1,0 +1,7 @@
+id,title,severity,timestamp,file
+vuln-0004,Finding four,CRITICAL,<TIMESTAMP>,vulnerabilities/vuln-0004.md
+vuln-0001,Finding one,HIGH,<TIMESTAMP>,vulnerabilities/vuln-0001.md
+vuln-0002,Finding two,MEDIUM,<TIMESTAMP>,vulnerabilities/vuln-0002.md
+vuln-0006,Finding six,MEDIUM,<TIMESTAMP>,vulnerabilities/vuln-0006.md
+vuln-0003,Finding three,LOW,<TIMESTAMP>,vulnerabilities/vuln-0003.md
+vuln-0005,Finding five,INFO,<TIMESTAMP>,vulnerabilities/vuln-0005.md

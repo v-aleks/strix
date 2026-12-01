@@ -175,3 +175,64 @@ fn a_parent_can_stop_a_child_tree() {
     assert_eq!(stopped["success"], true);
     assert_eq!(stopped["stopped"].as_array().expect("stopped").len(), 1);
 }
+
+#[test]
+fn a_leaf_wait_returns_instead_of_blocking_on_ancestors() {
+    let (_graph, registry, context, runtime) = tools();
+    let started = std::time::Instant::now();
+    let waited = invoke(
+        &runtime,
+        &registry,
+        &context,
+        "wait_for_agents",
+        json!({"reason": "nothing to wait for", "timeout_seconds": 300}),
+    );
+    assert_eq!(waited["success"], true);
+    assert_eq!(waited["active_agents"], 0);
+    assert!(waited["note"]
+        .as_str()
+        .expect("note")
+        .contains("No child agents"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn cancelling_marks_every_active_node_stopped() {
+    let (graph, _registry, _context, _runtime) = tools();
+    let handle = graph.graph();
+    let mut graph_state = handle.lock().expect("graph");
+    let root = graph_state.root_id().to_owned();
+    let child = graph_state
+        .add_child("Child", &root, "work", Vec::new())
+        .expect("child");
+    assert_eq!(
+        graph_state.snapshot().statuses[&child],
+        strix_agent::graph::AgentStatus::Running
+    );
+    drop(graph_state);
+    graph.stop_all();
+    let snapshot = graph.snapshot_value();
+    assert!(snapshot["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .all(|agent| agent["status"] == "stopped"));
+}
+
+#[test]
+fn a_subagent_cannot_spawn_further_subagents() {
+    let (_graph, registry, mut context, runtime) = tools();
+    context.agent_depth = 1;
+    let created = invoke(
+        &runtime,
+        &registry,
+        &context,
+        "create_agent",
+        json!({"name": "Nested", "task": "work", "skills": null, "inherit_context": true}),
+    );
+    assert_eq!(created["success"], false);
+    assert!(created["error"]
+        .as_str()
+        .expect("error")
+        .contains("nested subagents are disabled"));
+}

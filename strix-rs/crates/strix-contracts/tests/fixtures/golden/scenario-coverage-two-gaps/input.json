@@ -1,0 +1,18 @@
+{
+  "coverage": [
+    {
+      "evidence": "Sanitizer unclear.",
+      "outcome": "needs_follow_up",
+      "risk_area": "path_traversal",
+      "surface": "upload"
+    },
+    {
+      "evidence": "Token expiry unknown.",
+      "outcome": "needs_follow_up",
+      "risk_area": "authn",
+      "surface": "websocket"
+    }
+  ],
+  "findings": [],
+  "name": "coverage-two-gaps"
+}

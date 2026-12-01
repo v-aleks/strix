@@ -1,0 +1,78 @@
+{
+  "completeness": {
+    "caveats": [],
+    "complete": true,
+    "exit_reason": null,
+    "scan_status": "completed"
+  },
+  "entries": [
+    {
+      "evidence": "Sanitizer unclear.",
+      "outcome": "needs_follow_up",
+      "outcome_label": "Requires further review",
+      "previous_outcomes": [],
+      "recorded_at": "<TIMESTAMP>",
+      "recorded_by": "Root Agent",
+      "risk_area": "path_traversal",
+      "source": "agent_reported",
+      "surface": "upload",
+      "updated_at": "<TIMESTAMP>"
+    },
+    {
+      "evidence": "Token expiry unknown.",
+      "outcome": "needs_follow_up",
+      "outcome_label": "Requires further review",
+      "previous_outcomes": [],
+      "recorded_at": "<TIMESTAMP>",
+      "recorded_by": "Root Agent",
+      "risk_area": "authn",
+      "source": "agent_reported",
+      "surface": "websocket",
+      "updated_at": "<TIMESTAMP>"
+    }
+  ],
+  "gaps": [
+    {
+      "detail": "Sanitizer unclear.",
+      "kind": "needs_follow_up",
+      "risk_area": "path_traversal",
+      "surface": "upload"
+    },
+    {
+      "detail": "Token expiry unknown.",
+      "kind": "needs_follow_up",
+      "risk_area": "authn",
+      "surface": "websocket"
+    }
+  ],
+  "generated_at": "<TIMESTAMP>",
+  "machine_observed": {
+    "agents": [],
+    "findings_filed": 0,
+    "skills_exercised": [],
+    "source": "runtime"
+  },
+  "run_id": "<RUN_ID>",
+  "run_name": "coverage-two-gaps",
+  "schema_version": 1,
+  "scope": {
+    "diff_scope": null,
+    "instruction": "",
+    "scan_mode": "quick",
+    "scope_mode": "auto",
+    "targets": [
+      {
+        "target": "https://example.test/app",
+        "type": "url"
+      }
+    ]
+  },
+  "summary": {
+    "findings_filed": 0,
+    "gaps": 2,
+    "outcomes": {
+      "needs_follow_up": 2
+    },
+    "surfaces_reviewed": 2
+  }
+}

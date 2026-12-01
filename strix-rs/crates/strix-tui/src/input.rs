@@ -17,6 +17,8 @@ pub enum Action {
     Steer(String),
     /// Change focus.
     Focus(Pane),
+    /// Switch the activity channel to the next agent.
+    CycleActivity,
     /// Scroll the focused pane.
     Scroll(i16),
     /// Top of the focused pane.
@@ -75,6 +77,7 @@ pub fn handle_key(state: &mut TuiState, key: KeyEvent) -> Action {
             state.steer_input = Some(String::new());
             Action::None
         }
+        KeyCode::Char('a') => Action::CycleActivity,
         KeyCode::Char('?') => {
             state.help_open = true;
             Action::None
@@ -121,6 +124,10 @@ mod tests {
         assert_eq!(
             handle_key(&mut state, key(KeyCode::Tab)),
             Action::Focus(Pane::Activity)
+        );
+        assert_eq!(
+            handle_key(&mut state, key(KeyCode::Char('a'))),
+            Action::CycleActivity
         );
     }
 

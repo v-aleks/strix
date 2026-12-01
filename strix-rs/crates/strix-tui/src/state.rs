@@ -1,6 +1,6 @@
 //! TUI projection of the run: metadata, agents, activity and findings.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -151,6 +151,10 @@ pub struct TuiState {
     pub budget: Option<u64>,
     /// Graph rows.
     pub agents: Vec<AgentRow>,
+    /// Display names by agent id.
+    pub agent_names: BTreeMap<String, String>,
+    /// Activity channel filter; `None` shows all agents.
+    pub selected_agent: Option<String>,
     /// Activity ring (newest last).
     pub activities: VecDeque<Activity>,
     /// Findings.
@@ -194,6 +198,8 @@ impl TuiState {
             usage: Usage::default(),
             budget,
             agents: Vec::new(),
+            agent_names: BTreeMap::new(),
+            selected_agent: None,
             activities: VecDeque::new(),
             findings: Vec::new(),
             focus: Pane::Agents,
@@ -223,30 +229,25 @@ impl TuiState {
                 self.push(agent, "turn", format!("turn {}", self.turns), None, None);
             }
             AgentEvent::AssistantText(text) => {
-                self.push(agent, "text", preview(text, 240), None, None);
+                self.push(agent, "text", text.clone(), None, None);
             }
             AgentEvent::ToolCall { name, arguments } => {
                 self.sequence += 1;
                 let key = format!("{}:{}:{}", agent, name, self.sequence);
-                self.push_pending(
-                    agent,
-                    "tool",
-                    format!("{name} {}", preview(arguments, 120)),
-                    key,
-                );
+                self.push_pending(agent, "tool", format!("{name} {arguments}"), key);
             }
             AgentEvent::ToolResult {
                 name,
                 success,
                 content,
             } => {
-                self.close_tool(agent, name, *success, &preview(content, 240));
+                self.close_tool(agent, name, *success, content);
             }
             AgentEvent::Usage(usage) => {
                 self.usage = *usage;
             }
             AgentEvent::Steered { text } => {
-                self.push(agent, "steer", preview(text, 200), None, None);
+                self.push(agent, "steer", text.clone(), None, None);
             }
             AgentEvent::Compacted { before, after } => {
                 self.push(
@@ -324,6 +325,47 @@ impl TuiState {
         }
     }
 
+    /// Remember a display name for an agent id.
+    pub fn register_agent(&mut self, id: &str, name: &str) {
+        self.agent_names.insert(id.to_owned(), name.to_owned());
+    }
+
+    /// Channels available for the activity pane, root first.
+    #[must_use]
+    pub fn activity_channels(&self) -> Vec<String> {
+        let mut channels = BTreeSet::new();
+        for activity in &self.activities {
+            channels.insert(activity.agent.clone());
+        }
+        for agent in &self.agents {
+            channels.insert(agent.id.clone());
+        }
+        channels.into_iter().collect()
+    }
+
+    /// Switch the activity pane to the next agent channel (All → each agent).
+    pub fn cycle_activity_channel(&mut self) {
+        let channels = self.activity_channels();
+        let next = match self
+            .selected_agent
+            .as_ref()
+            .and_then(|selected| channels.iter().position(|channel| channel == selected))
+        {
+            Some(index) => {
+                let next = index + 1;
+                if next >= channels.len() {
+                    None
+                } else {
+                    channels.get(next).cloned()
+                }
+            }
+            None => channels.first().cloned(),
+        };
+        self.selected_agent = next;
+        self.scroll[Pane::Activity as usize] = 0;
+        self.follow = true;
+    }
+
     /// Mark the run finished.
     pub fn apply_outcome(&mut self, outcome: &RunOutcome) {
         self.turns = self.turns.max(outcome.turns);
@@ -393,6 +435,9 @@ impl TuiState {
                 }
             }
             row.depth = depth;
+        }
+        for row in &rows {
+            self.agent_names.insert(row.id.clone(), row.name.clone());
         }
         self.agents = rows;
     }
@@ -473,23 +518,23 @@ impl TuiState {
     /// Number of visible activity lines.
     #[must_use]
     pub fn activity_slice(&self, height: usize) -> Vec<&Activity> {
-        let len = self.activities.len();
+        let filtered: Vec<&Activity> = self
+            .activities
+            .iter()
+            .filter(|activity| {
+                self.selected_agent
+                    .as_ref()
+                    .map_or(true, |selected| &activity.agent == selected)
+            })
+            .collect();
+        let len = filtered.len();
         let start = if self.follow {
             len.saturating_sub(height)
         } else {
             usize::from(self.scroll[Pane::Activity as usize]).min(len)
         };
-        self.activities.iter().skip(start).take(height).collect()
+        filtered.into_iter().skip(start).take(height).collect()
     }
-}
-
-fn preview(text: &str, max: usize) -> String {
-    let text = text.replace('\n', " ");
-    let mut out: String = text.chars().take(max).collect();
-    if text.chars().count() > max {
-        out.push('…');
-    }
-    out
 }
 
 fn now_clock() -> String {
@@ -543,5 +588,42 @@ mod tests {
         assert_eq!(Pane::Activity.next(), Pane::Findings);
         assert_eq!(Pane::Findings.next(), Pane::Agents);
         assert_eq!(Pane::Agents.previous(), Pane::Findings);
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn activity_can_be_filtered_to_one_agent() {
+        let mut state = TuiState::new("run", "t", "quick", 10, None);
+        state.register_agent("root-000", "Root Agent");
+        state.register_agent("00000001", "Recon");
+        state.apply_event(
+            "root-000",
+            &AgentEvent::AssistantText("root line".to_owned()),
+        );
+        state.apply_event(
+            "00000001",
+            &AgentEvent::AssistantText("child line".to_owned()),
+        );
+        assert_eq!(state.activity_slice(10).len(), 2);
+        state.selected_agent = Some("00000001".to_owned());
+        let lines = state.activity_slice(10);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].text.contains("child line"));
+        state.cycle_activity_channel();
+        assert!(state.selected_agent.is_some());
+    }
+
+    #[test]
+    fn full_assistant_text_is_kept_not_previewed() {
+        let mut state = TuiState::new("run", "t", "quick", 10, None);
+        let long = "x".repeat(5_000);
+        state.apply_event("root-000", &AgentEvent::AssistantText(long.clone()));
+        assert_eq!(state.activities.back().expect("activity").text, long);
     }
 }

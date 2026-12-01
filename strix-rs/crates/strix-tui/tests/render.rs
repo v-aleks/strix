@@ -105,3 +105,22 @@ fn ascii_mode_avoids_unicode_rules() {
     assert!(text.contains("AGENTS"));
     assert!(!text.contains('─'));
 }
+
+#[test]
+fn long_activity_text_wraps_instead_of_being_cut_off() {
+    let mut state = state();
+    state.activities.clear();
+    state.activities.push_back(Activity {
+        time: "12:00:02".to_owned(),
+        agent: "root-000".to_owned(),
+        kind: "text".to_owned(),
+        text: format!("start {} end", "very-long-token ".repeat(12)),
+        success: None,
+        duration_ms: None,
+        pending_tool: None,
+    });
+    let text = rendered(&state, 80, 30, false);
+    assert!(text.contains("start"), "{text}");
+    assert!(text.contains("end"), "wrapped tail is missing:\n{text}");
+    assert!(!text.contains('…'));
+}

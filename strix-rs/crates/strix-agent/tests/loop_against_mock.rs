@@ -410,3 +410,14 @@ async fn a_stop_request_cancels_before_the_first_turn() {
     assert_eq!(outcome.stop, StopReason::Cancelled);
     assert_eq!(outcome.turns, 0);
 }
+
+#[tokio::test]
+async fn a_stalled_stream_is_reported_as_a_provider_error() {
+    let (base, _handle) = serve_ephemeral("mock-model").await.unwrap();
+    let mut agent = agent(&base, "stall_after_first_chunk");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let emit = sink(&seen);
+    let outcome = agent.run(ChatMessage::user("stall"), &emit).await;
+    assert_eq!(outcome.stop, StopReason::ProviderError);
+    assert!(outcome.error.is_some());
+}

@@ -1,0 +1,12 @@
+{
+  "coverage": [
+    {
+      "evidence": "All endpoints require a session with the admin role.",
+      "outcome": "ruled_out",
+      "risk_area": "access_control",
+      "surface": "admin_panel"
+    }
+  ],
+  "findings": [],
+  "name": "coverage-ruled-out"
+}

@@ -1,0 +1,42 @@
+[
+  {
+    "assumptions": "The target is in scope.",
+    "code_locations": [
+      {
+        "end_line": 3,
+        "file": "app/config.py",
+        "snippet": "DEBUG = True",
+        "start_line": 3
+      }
+    ],
+    "confidence": "high",
+    "confidence_rationale": "Reproduced twice.",
+    "counterevidence": "No counterevidence was found.",
+    "cvss_breakdown": {
+      "A": "N",
+      "AC": "H",
+      "AV": "L",
+      "C": "N",
+      "I": "N",
+      "PR": "H",
+      "S": "U",
+      "UI": "R"
+    },
+    "cwe": "CWE-200",
+    "description": "Description of Verbose framework banner.",
+    "evidence": "Observed evidence for Verbose framework banner.",
+    "finding_class": "dynamic",
+    "fix_effort": "medium",
+    "id": "vuln-0001",
+    "impact": "Impact of Verbose framework banner.",
+    "poc_description": "Proof of concept for Verbose framework banner.",
+    "poc_script_code": "```bash\ncurl https://example.test/app\n```",
+    "remediation_steps": "Remediate Verbose framework banner by validating input.",
+    "severity": "info",
+    "severity_change_conditions": "Severity drops once the fix ships.",
+    "target": "https://example.test/app",
+    "technical_analysis": "Technical analysis of Verbose framework banner.",
+    "timestamp": "<TIMESTAMP>",
+    "title": "Verbose framework banner"
+  }
+]

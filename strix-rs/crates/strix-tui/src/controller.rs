@@ -24,6 +24,17 @@ use crate::state::{RunStatus, TuiState};
 use crate::theme::Theme;
 use crate::ui;
 
+/// One event emitted by a child agent.
+#[derive(Debug, Clone)]
+pub struct AgentActivity {
+    /// Child graph id.
+    pub agent_id: String,
+    /// Child display name.
+    pub agent_name: String,
+    /// Event itself.
+    pub event: AgentEvent,
+}
+
 /// Configuration for the native TUI.
 #[derive(Debug, Clone, Copy)]
 pub struct TuiConfig {
@@ -165,6 +176,7 @@ pub fn run(
     report: Arc<Mutex<ReportState>>,
     graph: GraphTools,
     config: TuiConfig,
+    activities: Option<UnboundedReceiver<AgentActivity>>,
 ) -> Result<TuiOutcome, TuiError> {
     if !io::IsTerminal::is_terminal(&io::stdout()) {
         return Err(TuiError::NotTty);
@@ -190,7 +202,7 @@ pub fn run(
         }
     }));
 
-    let result = event_loop(&report, &graph, config, &handle, event_rx);
+    let result = event_loop(&report, &graph, config, &handle, event_rx, activities);
     guard.restore();
     let _ = panic::take_hook();
 
@@ -249,6 +261,7 @@ fn event_loop(
     config: TuiConfig,
     handle: &strix_agent::ControlHandle,
     mut events: UnboundedReceiver<UiEvent>,
+    mut activities: Option<UnboundedReceiver<AgentActivity>>,
 ) -> Result<TuiOutcome, TuiError> {
     let theme = Theme::new(config.ascii, config.color);
     let backend = CrosstermBackend::new(io::stdout());
@@ -270,6 +283,7 @@ fn event_loop(
         )
     });
     let mut activity_log = ActivityLog::open(report);
+    let root_id = graph.root_id();
     let mut state = TuiState::new(
         report
             .lock()
@@ -316,7 +330,7 @@ fn event_loop(
             match events.try_recv() {
                 Ok(event) => match event {
                     UiEvent::Agent(event) => {
-                        state.apply_event("root", &event);
+                        state.apply_event(&root_id, &event);
                         activity_log.write_latest(&state);
                     }
                     UiEvent::Finished(outcome) => {
@@ -334,6 +348,13 @@ fn event_loop(
                     disconnected = true;
                     break;
                 }
+            }
+        }
+        if let Some(receiver) = activities.as_mut() {
+            while let Ok(activity) = receiver.try_recv() {
+                state.register_agent(&activity.agent_id, &activity.agent_name);
+                state.apply_event(&activity.agent_id, &activity.event);
+                activity_log.write_latest(&state);
             }
         }
         if disconnected && finished.is_none() {
@@ -410,9 +431,10 @@ fn event_loop(
                     }
                     Action::Steer(text) => {
                         handle.steer(text.clone());
-                        state.apply_event("root", &AgentEvent::Steered { text });
+                        state.apply_event(&root_id, &AgentEvent::Steered { text });
                     }
                     Action::Focus(pane) => state.focus = pane,
+                    Action::CycleActivity => state.cycle_activity_channel(),
                     Action::Scroll(delta) => state.scroll_by(delta),
                     Action::Top => state.scroll_top(),
                     Action::Bottom => state.scroll_bottom(),

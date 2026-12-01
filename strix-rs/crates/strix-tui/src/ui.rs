@@ -5,7 +5,6 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use ratatui::Frame;
-use unicode_width::UnicodeWidthChar;
 
 use crate::state::{Pane, TuiState};
 use crate::theme::Theme;
@@ -63,10 +62,9 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: The
         state.usage.total_tokens.to_string()
     };
     let elapsed = format_elapsed(state.elapsed_seconds());
-    let target_width = area.width.saturating_sub(52);
     let spans = vec![
         Span::styled(" STRIX ", bold()),
-        Span::raw(format!(" {} ", clip(&state.target, target_width))),
+        Span::raw(format!(" {} ", state.target)),
         Span::styled(format!("[{}]", state.scan_mode), dim()),
         Span::styled(
             format!(" {status} "),
@@ -80,7 +78,12 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: The
     if theme.color {
         style = style.bg(Color::DarkGray).fg(Color::White);
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(style), area);
+    frame.render_widget(
+        Paragraph::new(Line::from(spans))
+            .style(style)
+            .wrap(Wrap { trim: true }),
+        area,
+    );
 }
 
 fn render_agents(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: Theme) {
@@ -98,7 +101,7 @@ fn render_agents(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: The
                 format!("{} ", theme.bullet(&agent.status)),
                 Style::default().fg(status_color),
             ),
-            Span::styled(clip(&agent.name, area.width.saturating_sub(22)), bold()),
+            Span::styled(agent.name.clone(), bold()),
             Span::styled(format!(" ({})", agent.id), dim()),
             Span::styled(
                 format!(" [{}]", agent.status),
@@ -108,14 +111,14 @@ fn render_agents(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: The
         if agent.depth == 0 && !agent.task.is_empty() {
             lines.push(Line::from(vec![
                 Span::raw("   "),
-                Span::styled(clip(&agent.task, area.width.saturating_sub(4)), dim()),
+                Span::styled(agent.task.clone(), dim()),
             ]));
         }
     }
     if state.agents.is_empty() {
         lines.push(Line::from(Span::styled("  (no agents yet)", dim())));
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
 fn render_activity(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: Theme) {
@@ -144,13 +147,13 @@ fn render_activity(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: T
                 Style::default().fg(Color::Cyan),
             ),
             Span::styled(format!("{mark} "), Style::default().fg(mark_color)),
-            Span::raw(clip(&activity.text, area.width.saturating_sub(22))),
+            Span::raw(activity.text.clone()),
         ]));
     }
     if state.activities.is_empty() {
         lines.push(Line::from(Span::styled("  waiting for events…", dim())));
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
 fn render_findings(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: Theme) {
@@ -178,29 +181,26 @@ fn render_findings(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: T
                 Style::default().fg(theme.severity_color(&finding.severity)),
             ),
             Span::styled(format!("{} ", finding.id), dim()),
-            Span::raw(clip(&finding.title, area.width.saturating_sub(24))),
-            Span::styled(
-                format!("  {}", clip(&finding.target, area.width / 3)),
-                dim(),
-            ),
+            Span::raw(finding.title.clone()),
+            Span::styled(format!("  {}", finding.target), dim()),
         ]));
     }
     if state.findings.is_empty() {
         lines.push(Line::from(Span::styled("  none filed yet", dim())));
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
 fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: Theme) {
     let text = if let Some(buffer) = state.steer_input.as_ref() {
         Line::from(vec![
             Span::styled(" steer> ", Style::default().fg(Color::Cyan)),
-            Span::raw(clip(buffer, area.width.saturating_sub(32))),
+            Span::raw(buffer.clone()),
             Span::styled("_", Style::default().fg(Color::Cyan)),
             Span::styled("  Enter send  Esc cancel", dim()),
         ])
     } else {
-        let keys = "q quit  p pause  s steer  Tab focus  j/k scroll  ? help";
+        let keys = "q quit  p pause  s steer  a channel  Tab focus  j/k scroll  ? help";
         let mut spans = vec![Span::styled(keys, dim())];
         if !state.message.is_empty() {
             spans.push(Span::raw("  |  "));
@@ -219,7 +219,10 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &TuiState, theme: The
     } else {
         Style::default()
     };
-    frame.render_widget(Paragraph::new(text).style(style), area);
+    frame.render_widget(
+        Paragraph::new(text).style(style).wrap(Wrap { trim: true }),
+        area,
+    );
 }
 
 fn pane_title(title: &str, count: usize, width: u16, theme: Theme) -> Line<'static> {
@@ -255,6 +258,7 @@ fn render_help(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
         "q, Ctrl-C   stop and leave",
         "p           pause / resume",
         "s           steer the running agent",
+        "a           switch activity channel (all / one agent)",
         "Tab         next pane (agents, activity, findings)",
         "Shift-Tab   previous pane",
         "j/k, arrows scroll the focused pane",
@@ -282,25 +286,6 @@ fn render_help(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
     );
 }
 
-fn clip(text: &str, max: u16) -> String {
-    let max = usize::from(max);
-    if max == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut width = 0;
-    for character in text.chars() {
-        let char_width = UnicodeWidthChar::width(character).unwrap_or(0);
-        if width + char_width > max.saturating_sub(1) {
-            out.push('…');
-            return out;
-        }
-        out.push(character);
-        width += char_width;
-    }
-    out
-}
-
 fn format_elapsed(seconds: u64) -> String {
     let hours = seconds / 3_600;
     let minutes = (seconds % 3_600) / 60;
@@ -318,16 +303,4 @@ fn bold() -> Style {
 
 fn dim() -> Style {
     Style::default().fg(Color::Gray)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::clip;
-
-    #[test]
-    fn long_text_is_clipped_with_an_ellipsis() {
-        assert_eq!(clip("abcdefgh", 5), "abcd…");
-        assert_eq!(clip("abc", 5), "abc");
-        assert_eq!(clip("abcdef", 0), "");
-    }
 }
