@@ -57,8 +57,26 @@ pub trait MemoryStore: Send + Sync {
     /// Run a read query and return its rows.
     async fn query(&self, sql: &str, limit: usize) -> Result<Vec<Value>, StoreError>;
 
+    /// Run a read query with bound parameters and return its rows.
+    ///
+    /// The parameters are bound, never pasted into the statement, so a value
+    /// that came from a model cannot become part of the query.
+    async fn query_with(
+        &self,
+        sql: &str,
+        params: &[(String, Value)],
+        limit: usize,
+    ) -> Result<Vec<Value>, StoreError>;
+
     /// Whether the store is reachable right now.
     async fn is_reachable(&self) -> bool;
+
+    /// Close the store and release the files it holds.
+    ///
+    /// An embedded store locks its directory, so the lock is only released
+    /// once the store is shut down: whoever wants to read the artifacts
+    /// afterwards has to wait for this.
+    async fn shutdown(&self) -> Result<(), StoreError>;
 }
 
 /// A store that keeps nothing.
@@ -83,8 +101,21 @@ impl MemoryStore for NoopStore {
         Ok(Vec::new())
     }
 
+    async fn query_with(
+        &self,
+        _sql: &str,
+        _params: &[(String, Value)],
+        _limit: usize,
+    ) -> Result<Vec<Value>, StoreError> {
+        Ok(Vec::new())
+    }
+
     async fn is_reachable(&self) -> bool {
         false
+    }
+
+    async fn shutdown(&self) -> Result<(), StoreError> {
+        Ok(())
     }
 }
 
@@ -328,7 +359,20 @@ mod real {
         }
 
         async fn query(&self, sql: &str, limit: usize) -> Result<Vec<Value>, StoreError> {
-            let mut results = self.db.query(sql).await.map_err(|error| classify(&error))?;
+            self.query_with(sql, &[], limit).await
+        }
+
+        async fn query_with(
+            &self,
+            sql: &str,
+            params: &[(String, Value)],
+            limit: usize,
+        ) -> Result<Vec<Value>, StoreError> {
+            let mut query = self.db.query(sql);
+            for (name, value) in params {
+                query = query.bind((name.as_str(), value.clone()));
+            }
+            let mut results = query.await.map_err(|error| classify(&error))?;
             let rows = results
                 .take::<Vec<Value>>(0)
                 .map_err(|error| classify(&error))?;
@@ -338,8 +382,17 @@ mod real {
         async fn is_reachable(&self) -> bool {
             self.db.version().await.is_ok()
         }
+
+        async fn shutdown(&self) -> Result<(), StoreError> {
+            self.db
+                .shutdown()
+                .await
+                .map_err(|error| StoreError::Unreachable(error.to_string()))
+        }
     }
 }
 
+#[cfg(feature = "surreal")]
+pub use crate::threaded_store::ThreadedStore;
 #[cfg(feature = "surreal")]
 pub use real::SurrealStore;

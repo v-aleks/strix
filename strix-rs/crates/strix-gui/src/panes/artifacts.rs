@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use iced::widget::{button, column, container, row, scrollable, text};
-use iced::{Element, Length};
+use iced::Length;
 
 use crate::app::Message;
-use crate::theme;
+use crate::theme::{self, AppElement, Palette};
 
 /// One artifact of a run.
 #[derive(Debug, Clone)]
@@ -106,12 +106,12 @@ fn artifact(path: &Path, name: &str) -> Artifact {
 
 /// The artifact pane.
 #[must_use]
-pub fn view(state: &ArtifactsState) -> Element<'_, Message> {
+pub fn view<'a>(state: &'a ArtifactsState, palette: &'static Palette) -> AppElement<'a> {
     if state.artifacts.is_empty() {
         return column![
             text("Select a run in the History tab to see its artifacts.")
                 .size(13)
-                .color(theme::muted()),
+                .color(theme::muted(palette)),
         ]
         .spacing(8)
         .into();
@@ -131,10 +131,10 @@ pub fn view(state: &ArtifactsState) -> Element<'_, Message> {
         );
     }
 
-    let preview: Element<'_, Message> = if state.content.is_empty() {
+    let preview: AppElement<'_> = if state.content.is_empty() {
         text("Select an artifact to preview it.")
             .size(12)
-            .color(theme::muted())
+            .color(theme::muted(palette))
             .into()
     } else {
         text(state.content.clone())
@@ -146,7 +146,7 @@ pub fn view(state: &ArtifactsState) -> Element<'_, Message> {
     column![
         row![text(format!("{} artifact(s)", state.artifacts.len()))
             .size(12)
-            .color(theme::muted())]
+            .color(theme::muted(palette))]
         .spacing(8),
         row![
             container(scrollable(list).height(Length::Fill)).width(Length::FillPortion(35)),

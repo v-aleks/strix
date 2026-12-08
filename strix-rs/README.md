@@ -19,8 +19,8 @@
 | `strix-integrations` | web-поиск/чтение и stdio MCP-клиент с dispatch-инструментами |
 | `strix-proxy` | локальный capture-store, `send_request`, list/view/repeat, sitemap, scope |
 | `strix-agent/graph` | граф агентов, coordinator-сообщения, inline child runner |
-| `strix-tui` | нативный htop-style TUI (ratatui/crossterm), без Go-sidecar |
-| `strix-gui` | нативный дашборд на Iced: монитор скана, находки, мастер запуска, история, артефакты |
+| `strix-tui` | нативный htop-style TUI (ratatui/crossterm), без Go-sidecar — **deprecated**, заменён дашбордом |
+| `strix-gui` | нативный дашборд на Iced: монитор, находки, мастер запуска, настройка провайдера, история, артефакты, память |
 | `strix-run` | общий конвейер запуска: провайдер, песочница, память, инструменты, граф |
 | `strix-skills` | 78 встроенных markdown-паков с проверкой целостности |
 | `strix-cli` | точка входа CLI (`doctor`, `scan`, `tui`, `gui`, `dashboard`, `agent`) |
@@ -128,6 +128,7 @@ cargo run -p strix-cli -- scan --target https://lab.lemara.tech --scan-mode quic
 ```bash
 cargo run -p strix-cli -- tui --target https://lab.lemara.tech --scan-mode quick
 # q — выйти, p — пауза, s — steering, a — канал агента, Tab — панель, ? — помощь
+# TUI помечен как deprecated: его заменяет `strix dashboard`.
 ```
 
 Нативный дашборд на Iced (`wgpu` с автоматическим откатом на `tiny-skia`):
@@ -135,13 +136,56 @@ cargo run -p strix-cli -- tui --target https://lab.lemara.tech --scan-mode quick
 ```bash
 cargo run -p strix-cli -- gui --target https://lab.lemara.tech --scan-mode quick
 cargo run -p strix-cli -- dashboard        # автономный дашборд
-# вкладки: Monitor, Findings, Launch, Provider, History, Artifacts
+# вкладки: Monitor, Findings, Launch, Provider, History, Artifacts, Memory
 # Ctrl+P — пауза, Ctrl+S — steering, Ctrl+Q — остановка, Tab — вкладки
 ```
+
+### Настройка провайдера из GUI
+
+Вкладка `Provider` — редактор провайдера: вид сервера (`auto`, `llama_cpp`,
+`vllm`), база, модель, ключ, режим tool-call, таймауты и потоковая выдача.
+Кнопка **Save** пишет значения в dotenv-файл (`.env` в рабочем каталоге или
+тот, что указан в поле «Configuration file») — тот же файл читает CLI, поэтому
+настройка из GUI действует и на командную строку. Кнопка **Check** проверяет
+провайдера без сохранения. Поля редактора применяются и к сканам, которые
+GUI запускает сам (вкладка `Launch`).
+
+### Артефакты SurrealDB из GUI
+
+Вкладка `Memory` показывает то, что скан записал в память. Хранилище
+**встроенное**: файл `strix_runs/<run>/memory` открывается напрямую
+движком `SurrealKV`, сервер не нужен и порт не занимается. Панель перечисляет
+14 таблиц схемы (`finding`, `coverage`, `note`, `tool_call`, `http_exchange`,
+`llm_request`, …) со счётчиками и показывает записи выбранной таблицы.
+
+Ограничение встроенного движка: он блокирует свой каталог, пока открыт.
+Поэтому артефакты **завершённого** прогона читаются, а идущего — нет: панель
+сообщает, что хранилище занято. Сам прогон закрывает хранилище в конце рана,
+и тогда файл разблокируется.
 
 Дашборд запускает сканы сам (вкладка Launch), показывает находки с деталями,
 готовность провайдера, историю прогонов в `strix_runs/` и артефакты выбранного
 прогона. Сборка без GUI: `cargo build --release --no-default-features`.
+
+### Оформление
+
+Интерфейс построен на собственной теме iced: палитра, скруглённые карточки,
+тонкие границы, акцентные кнопки и статусные пилюли. Слева — сайдбар с
+навигацией, сверху — заголовок страницы с показателями прогона (статус, ходы,
+токены, время).
+
+Акцент — оранживый Ubuntu Yaru `#E95420`. Есть две цветовые схемы: тёмная
+(по умолчанию) и светлая в духе Yaru-light. Переключатель — кнопка «light
+theme» / «dark theme» внизу сайдбара; выбор сохраняется в dotenv-файл как
+`STRIX_GUI_THEME=light|dark` и переживает перезапуск.
+
+Отрисовать дашборд в PNG можно без окна:
+
+```bash
+strix screenshot --output dashboard.png --tab launch --theme light
+# вкладки: monitor, findings, launch, provider, history, artifacts, memory
+# темы: dark (по умолчанию), light
+```
 
 Диалоговый цикл агента:
 

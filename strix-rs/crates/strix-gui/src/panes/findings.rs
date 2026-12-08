@@ -1,11 +1,11 @@
 //! The findings inspector: a sortable table and the detail of one finding.
 
-use iced::widget::{button, column, container, markdown, row, scrollable, table, text, Row};
-use iced::{Element, Length};
+use iced::widget::{button, markdown, scrollable, space, table};
+use iced::{Alignment, Length};
 use strix_tui::state::FindingRow;
 
 use crate::app::Message;
-use crate::theme;
+use crate::theme::{self, AppColumn, AppElement, AppRow, Palette};
 
 /// How the findings table is ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -88,23 +88,60 @@ pub fn ordered(findings: &[FindingRow], sort: SortKey) -> Vec<FindingRow> {
 
 /// The findings pane.
 #[must_use]
-pub fn view<'a>(findings: &'a [FindingRow], state: &'a FindingsState) -> Element<'a, Message> {
+pub fn view<'a>(
+    findings: &'a [FindingRow],
+    state: &'a FindingsState,
+    palette: &'static Palette,
+) -> AppElement<'a> {
     let rows = ordered(findings, state.sort);
-    let table_view: Element<'_, Message> = if rows.is_empty() {
-        container(text("no findings yet").size(12).color(theme::muted()))
-            .width(Length::Fill)
+
+    let sort_bar: AppRow<'a> = theme::app_row(vec![
+        theme::text("sort")
+            .size(11)
+            .color(theme::muted(palette))
+            .into(),
+        button(theme::text("severity".to_owned()))
+            .style(theme::ghost_style())
+            .on_press(Message::SortFindings(SortKey::Severity))
+            .into(),
+        button(theme::text("title".to_owned()))
+            .style(theme::ghost_style())
+            .on_press(Message::SortFindings(SortKey::Title))
+            .into(),
+        button(theme::text("target".to_owned()))
+            .style(theme::ghost_style())
+            .on_press(Message::SortFindings(SortKey::Target))
+            .into(),
+        space::horizontal().into(),
+        theme::text(format!("{} finding(s)", rows.len()))
+            .size(11)
+            .color(theme::muted(palette))
+            .into(),
+    ])
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let table_view: AppElement<'a> = if rows.is_empty() {
+        theme::text("no findings yet")
+            .size(12)
+            .color(theme::muted(palette))
             .into()
     } else {
         table(
             [
-                table::column(text("Severity"), |finding: FindingRow| {
-                    text(finding.severity.clone()).color(theme::severity_color(&finding.severity))
+                table::column(iced::widget::text("Severity"), |finding: FindingRow| {
+                    theme::pill(
+                        &finding.severity,
+                        theme::severity_color(palette, &finding.severity),
+                    )
                 }),
-                table::column(text("Title"), |finding: FindingRow| {
-                    text(finding.title.clone())
+                table::column(iced::widget::text("Title"), |finding: FindingRow| {
+                    iced::widget::text(finding.title.clone()).size(13)
                 }),
-                table::column(text("Target"), |finding: FindingRow| {
-                    text(finding.target.clone())
+                table::column(iced::widget::text("Target"), |finding: FindingRow| {
+                    iced::widget::text(finding.target.clone())
+                        .size(12)
+                        .color(theme::muted(palette))
                 }),
             ],
             rows.clone(),
@@ -113,46 +150,35 @@ pub fn view<'a>(findings: &'a [FindingRow], state: &'a FindingsState) -> Element
         .into()
     };
 
-    let detail: Element<'a, Message> = match &state.detail {
+    let detail: AppElement<'a> = match &state.detail {
         Some(content) => markdown::view(
             content.items(),
-            markdown::Settings::with_style(markdown::Style::from_palette(
-                iced::Theme::Dark.palette(),
-            )),
+            markdown::Settings::with_style(markdown::Style::from_palette(if palette.is_light() {
+                iced::Theme::Light.palette()
+            } else {
+                iced::Theme::Dark.palette()
+            })),
         )
         .map(Message::LinkClicked),
-        None => container(
-            column![text("Select a finding to see its report.")
-                .size(12)
-                .color(theme::muted())]
-            .spacing(4),
-        )
-        .width(Length::Fill)
+        None => theme::app_column(vec![theme::text("Select a finding to see its report.")
+            .size(12)
+            .color(theme::muted(palette))
+            .into()])
         .into(),
     };
 
-    let sort_bar: Row<'_, Message> = row![
-        text("sort:").size(12).color(theme::muted()),
-        button("severity").on_press(Message::SortFindings(SortKey::Severity)),
-        button("title").on_press(Message::SortFindings(SortKey::Title)),
-        button("target").on_press(Message::SortFindings(SortKey::Target)),
-        text(format!("{} finding(s)", rows.len()))
-            .size(12)
-            .color(theme::muted()),
-    ]
-    .spacing(6)
-    .align_y(iced::Alignment::Center);
+    let list: AppElement<'a> =
+        theme::app_container(scrollable(table_view).height(Length::FillPortion(45)))
+            .width(Length::Fill)
+            .into();
+    let report: AppElement<'a> =
+        theme::app_container(scrollable(detail).height(Length::FillPortion(55)))
+            .width(Length::Fill)
+            .into();
 
-    column![
-        sort_bar,
-        container(scrollable(table_view).height(Length::FillPortion(45)))
-            .height(Length::FillPortion(45)),
-        container(scrollable(detail).height(Length::FillPortion(55)))
-            .height(Length::FillPortion(55)),
-    ]
-    .spacing(6)
-    .height(Length::Fill)
-    .into()
+    let body: AppColumn<'a> = theme::app_column(vec![sort_bar.into(), list, report]).spacing(12);
+
+    theme::card(palette, "FINDINGS", body.into())
 }
 
 #[cfg(test)]

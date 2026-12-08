@@ -62,6 +62,19 @@ impl MemoryStore for FakeStore {
         Ok(Vec::new())
     }
 
+    async fn query_with(
+        &self,
+        _sql: &str,
+        _params: &[(String, serde_json::Value)],
+        _limit: usize,
+    ) -> Result<Vec<serde_json::Value>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn shutdown(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     async fn is_reachable(&self) -> bool {
         !*self
             .fail

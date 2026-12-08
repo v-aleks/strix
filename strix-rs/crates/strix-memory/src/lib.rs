@@ -16,6 +16,8 @@ pub mod events;
 pub mod query;
 pub mod schema;
 pub mod sink;
+#[cfg(feature = "surreal")]
+pub mod threaded_store;
 
 pub use briefing::build_briefing;
 pub use client::{MemoryStore, NoopStore, StoreError};

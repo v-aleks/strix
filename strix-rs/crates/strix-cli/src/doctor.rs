@@ -5,8 +5,6 @@
 //! report that is safe to paste into an issue: the API key is only ever shown
 //! as "set" or "unset".
 
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 use strix_config::{ProviderKind, Settings};
 use strix_llm::{preflight, Client, PreflightReport};
@@ -105,16 +103,29 @@ async fn diagnose_memory(settings: &strix_config::MemorySettings) -> Option<Memo
         health.error = Some("this build carries no memory backend".to_owned());
         return Some(health);
     }
+    if config.url.is_empty() {
+        // Without an explicit URL the store lives inside the run, so there is
+        // nothing to reach here: it is opened per run.
+        health.reachable = true;
+        "surrealkv://<run>/memory (file mode)".clone_into(&mut health.url);
+        return Some(health);
+    }
     #[cfg(feature = "surreal")]
-    match strix_memory::client::SurrealStore::open(&config).await {
-        Ok(store) => {
-            health.reachable = store.ping().await;
-            if !health.reachable {
-                health.error = Some("the store did not answer".to_owned());
+    {
+        use strix_memory::client::MemoryStore as _;
+        match strix_memory::threaded_store::ThreadedStore::open(&config).await {
+            Ok(store) => {
+                health.reachable = store.is_reachable().await;
+                if !health.reachable {
+                    health.error = Some("the store did not answer".to_owned());
+                }
+                // The store is closed again: an embedded one locks its
+                // directory while it is open.
+                let _ = store.shutdown().await;
             }
-        }
-        Err(error) => {
-            health.error = Some(error.to_string());
+            Err(error) => {
+                health.error = Some(error.to_string());
+            }
         }
     }
     Some(health)
@@ -206,82 +217,13 @@ pub fn render_json(report: &DoctorReport) -> Result<String, String> {
     serde_json::to_string_pretty(report).map_err(|error| error.to_string())
 }
 
-/// Read a dotenv-style file into key/value pairs.
-///
-/// Blank lines and `#` comments are ignored, values may be quoted, and a line
-/// without `=` is skipped. Kept pure so it is testable without touching the
-/// process environment.
-#[must_use]
-pub fn parse_env_file(content: &str) -> Vec<(String, String)> {
-    content
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                return None;
-            }
-            let (key, value) = line.split_once('=')?;
-            let key = key.trim();
-            if key.is_empty() {
-                return None;
-            }
-            let value = value.trim().trim_matches(['"', '\'']);
-            Some((key.to_owned(), value.to_owned()))
-        })
-        .collect()
-}
-
-/// Load a dotenv-style file into the process environment.
-///
-/// Variables that are already set are left untouched.
-///
-/// # Errors
-///
-/// Returns a readable error when the file cannot be read.
 /// Load `.env` from the current directory or its nearest ancestor.
 ///
-/// Existing environment variables always win, so an explicit `export` is never
-/// shadowed by a checked-in file. Returns the path that was loaded, if any.
-///
-/// # Errors
-///
-/// Returns an error when a discovered file cannot be read.
-pub fn load_default_env() -> Result<Option<std::path::PathBuf>, String> {
-    let current = std::env::current_dir().map_err(|error| format!("cannot read cwd: {error}"))?;
-    let Some(path) = find_dotenv_from(&current) else {
-        return Ok(None);
-    };
-    load_env_file(&path)?;
-    Ok(Some(path))
-}
-
-fn find_dotenv_from(start: &Path) -> Option<std::path::PathBuf> {
-    let mut directory = Some(start);
-    while let Some(current) = directory {
-        let candidate = current.join(".env");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        directory = current.parent();
-    }
-    None
-}
-
-/// Load one dotenv file without overriding variables already in the process.
-///
-/// # Errors
-///
-/// Returns an error when the file cannot be read.
-pub fn load_env_file(path: &Path) -> Result<(), String> {
-    let content = std::fs::read_to_string(path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    for (key, value) in parse_env_file(&content) {
-        if std::env::var_os(&key).is_none() {
-            std::env::set_var(key, value);
-        }
-    }
-    Ok(())
-}
+/// The dotenv handling lives in `strix-config`, because the GUI edits the
+/// same file.
+pub use strix_config::env_file::{
+    find_dotenv_from, load_default_env, load_env_file, parse_env_file, update_env_file,
+};
 
 #[cfg(test)]
 mod tests {

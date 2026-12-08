@@ -272,7 +272,9 @@ pub async fn store_for(config: &MemoryConfig) -> Arc<dyn MemoryStore> {
     }
     #[cfg(feature = "surreal")]
     {
-        match crate::client::SurrealStore::open(config).await {
+        // The store lives on a thread with a large stack: the embedded
+        // engine recurses deeply and a worker thread is not enough.
+        match crate::threaded_store::ThreadedStore::open(config).await {
             Ok(store) => {
                 if let Err(error) = store.apply_schema().await {
                     tracing::warn!("memory: the schema could not be applied: {error}");

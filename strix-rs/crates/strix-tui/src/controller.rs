@@ -36,6 +36,10 @@ pub struct AgentActivity {
 }
 
 /// Configuration for the native TUI.
+#[deprecated(
+    since = "0.2.0",
+    note = "the terminal UI is superseded by the Iced dashboard; use `strix dashboard`"
+)]
 #[derive(Debug, Clone, Copy)]
 pub struct TuiConfig {
     /// Use ASCII glyphs.
@@ -54,6 +58,10 @@ impl Default for TuiConfig {
 }
 
 /// What the TUI returned to the caller.
+#[deprecated(
+    since = "0.2.0",
+    note = "the terminal UI is superseded by the Iced dashboard; use `strix dashboard`"
+)]
 #[derive(Debug, Clone)]
 pub struct TuiOutcome {
     /// Why the worker stopped (or `Cancelled` on a forced quit).
@@ -69,6 +77,10 @@ pub struct TuiOutcome {
 }
 
 /// Errors that prevent the TUI from running.
+#[deprecated(
+    since = "0.2.0",
+    note = "the terminal UI is superseded by the Iced dashboard; use `strix dashboard`"
+)]
 #[derive(Debug, Error)]
 pub enum TuiError {
     /// Terminal I/O failed.
@@ -169,6 +181,10 @@ impl Drop for TerminalGuard {
 ///
 /// Returns [`TuiError`] when the terminal cannot be initialized or the worker
 /// thread dies without producing an outcome.
+#[deprecated(
+    since = "0.2.0",
+    note = "the terminal UI is superseded by the Iced dashboard; use `strix dashboard`"
+)]
 #[allow(clippy::needless_pass_by_value)]
 pub fn run(
     agent: Agent,

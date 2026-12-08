@@ -17,6 +17,7 @@
 //! reasoning effort, provider prefixes, cost tables) is deliberately absent —
 //! see `CONTRACT.md` for the full mapping.
 
+pub mod env_file;
 pub mod limits;
 mod profile;
 mod provider;

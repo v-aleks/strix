@@ -152,6 +152,20 @@ pub struct PreparedRun {
     pub session_id: Option<String>,
     /// The names of the configured MCP servers.
     pub mcp_servers: Vec<String>,
+    /// The memory store the run writes to.
+    pub memory_store: Arc<dyn strix_memory::MemoryStore>,
+    /// Where the store keeps its files.
+    pub memory_url: String,
+}
+
+impl PreparedRun {
+    /// Close the memory store and release the files it holds.
+    ///
+    /// An embedded store locks its directory, so the GUI can only browse the
+    /// artifacts of a run after this has been called.
+    pub async fn shutdown_memory(&self) {
+        let _ = self.memory_store.shutdown().await;
+    }
 }
 
 /// Build the pipeline for one run.
@@ -237,8 +251,9 @@ pub async fn prepare_with(
         strix_memory::MemoryConfig::from_settings(&settings.memory).for_run(&report_dir);
     let memory_store: Arc<dyn strix_memory::MemoryStore> =
         strix_memory::sink::store_for(&memory_config).await;
+    let memory_url = memory_config.url.clone();
     let memory_sink: Arc<dyn MemorySink> =
-        strix_memory::sink::sink_for_store(memory_store.clone(), &memory_config);
+        strix_memory::sink::sink_for_store(Arc::clone(&memory_store), &memory_config);
     report_state.with_memory(memory_sink.clone());
 
     let all_targets = collect_targets(request);
@@ -288,7 +303,7 @@ pub async fn prepare_with(
         }
     }
     let memory_query = Arc::new(strix_memory::query::MemoryQuery::new(
-        memory_store,
+        Arc::clone(&memory_store),
         memory_config,
     ));
     registry.register(Arc::new(strix_tools::memory::SearchMemoryTool::new(
@@ -376,6 +391,8 @@ pub async fn prepare_with(
     Ok(PreparedRun {
         agent,
         input,
+        memory_store: Arc::clone(&memory_store),
+        memory_url,
         session_id,
         mcp_servers: mcp
             .config()

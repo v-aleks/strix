@@ -8,6 +8,9 @@ description = "Native Iced dashboard for the Rust Strix engine"
 
 [dependencies]
 iced = { workspace = true }
+iced-core = { version = "0.14", package = "iced_core" }
+iced-renderer = { version = "0.14", package = "iced_renderer" }
+iced-runtime = { version = "0.14", package = "iced_runtime" }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
@@ -17,6 +20,12 @@ strix-report = { workspace = true }
 strix-llm = { workspace = true }
 strix-run = { workspace = true }
 strix-config = { workspace = true }
+strix-memory = { workspace = true, optional = true }
+
+[features]
+default = ["memory"]
+# Enables the embedded SurrealDB browser.
+memory = ["dep:strix-memory", "strix-memory/surreal"]
 
 [dev-dependencies]
 strix-mock-llm = { path = "../strix-mock-llm" }

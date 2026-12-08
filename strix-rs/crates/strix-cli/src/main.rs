@@ -139,6 +139,25 @@ enum Command {
     /// artifacts.
     #[cfg(feature = "gui")]
     Dashboard,
+    /// Render the dashboard offscreen into a PNG.
+    #[cfg(feature = "gui")]
+    Screenshot {
+        /// Where the image is written.
+        #[arg(long, default_value = "strix-dashboard.png")]
+        output: PathBuf,
+        /// The width of the image.
+        #[arg(long, default_value_t = 1280)]
+        width: u32,
+        /// The height of the image.
+        #[arg(long, default_value_t = 800)]
+        height: u32,
+        /// The tab to render.
+        #[arg(long, default_value = "launch")]
+        tab: String,
+        /// The colour scheme to render.
+        #[arg(long, default_value = "dark")]
+        theme: String,
+    },
     /// Run one agent loop against the configured provider.
     Agent {
         /// The user message that starts the run.
@@ -196,6 +215,14 @@ fn main() -> ExitCode {
         Some(Command::Gui { options }) => run_scan(options.into(), UiMode::Gui),
         #[cfg(feature = "gui")]
         Some(Command::Dashboard) => run_dashboard(),
+        #[cfg(feature = "gui")]
+        Some(Command::Screenshot {
+            output,
+            width,
+            height,
+            tab,
+            theme,
+        }) => run_screenshot(&output, width, height, &tab, &theme),
         Some(Command::Agent {
             prompt,
             target,
@@ -342,6 +369,50 @@ fn run_dashboard() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("strix dashboard: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Render the dashboard offscreen into a PNG.
+#[cfg(feature = "gui")]
+fn run_screenshot(output: &Path, width: u32, height: u32, tab: &str, theme: &str) -> ExitCode {
+    if let Err(error) = load_environment(None) {
+        eprintln!("strix screenshot: {error}");
+        return ExitCode::FAILURE;
+    }
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("strix screenshot: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(tab) = strix_gui::StartTab::parse(tab) else {
+        eprintln!("strix screenshot: unknown tab");
+        return ExitCode::FAILURE;
+    };
+    let Some(mode) = strix_gui::theme::ThemeMode::parse(theme) else {
+        eprintln!("strix screenshot: unknown theme");
+        return ExitCode::FAILURE;
+    };
+    let mut state = strix_gui::State::standalone();
+    state.tab = tab.tab();
+    state.theme_mode = mode;
+    let shot = match runtime.block_on(strix_gui::screenshot::render(&state, width, height)) {
+        Ok(shot) => shot,
+        Err(error) => {
+            eprintln!("strix screenshot: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match shot.write_png(output) {
+        Ok(()) => {
+            println!("{}", output.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("strix screenshot: {error}");
             ExitCode::FAILURE
         }
     }
@@ -568,6 +639,7 @@ fn run_prepared(
         sandbox,
         session_id,
         mcp_servers,
+        memory_store,
         ..
     } = prepared;
 
@@ -641,10 +713,16 @@ fn run_prepared(
             None => return ExitCode::FAILURE,
         }
     } else if args.tui {
+        eprintln!(
+            "warning: `strix tui` is deprecated and will be removed; \
+             use `strix dashboard` instead"
+        );
+        #[allow(deprecated)]
         let config = strix_tui::TuiConfig {
             ascii: args.ascii,
             color: !args.no_color,
         };
+        #[allow(deprecated)]
         match strix_tui::run(
             agent,
             ChatMessage::user(input),
@@ -723,6 +801,9 @@ fn run_prepared(
             eprintln!("warning: could not remove the sandbox container: {error}");
         }
     }
+    // The memory store locks its directory while it is open; releasing it
+    // lets the dashboard read the artifacts of this run.
+    let _ = runtime.block_on(memory_store.shutdown());
 
     if json {
         let payload = serde_json::json!({

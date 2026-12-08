@@ -10,8 +10,10 @@
 
 pub mod app;
 pub mod error;
+pub mod memory_worker;
 pub mod panes;
 pub mod run;
+pub mod screenshot;
 pub mod theme;
 pub mod view;
 pub mod worker;
@@ -106,6 +108,56 @@ pub fn run(
     }
 }
 
+/// The tab the standalone dashboard opens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartTab {
+    /// The live run.
+    Monitor,
+    /// The findings.
+    Findings,
+    /// The launch wizard.
+    Launch,
+    /// The provider editor.
+    Provider,
+    /// The run history.
+    History,
+    /// The artifacts.
+    Artifacts,
+    /// The memory browser.
+    Memory,
+}
+
+impl StartTab {
+    /// The tab this one maps to.
+    #[must_use]
+    pub fn tab(self) -> Tab {
+        match self {
+            Self::Monitor => Tab::Monitor,
+            Self::Findings => Tab::Findings,
+            Self::Launch => Tab::Launch,
+            Self::Provider => Tab::Provider,
+            Self::History => Tab::History,
+            Self::Artifacts => Tab::Artifacts,
+            Self::Memory => Tab::Memory,
+        }
+    }
+
+    /// Parse a tab name.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "monitor" => Some(Self::Monitor),
+            "findings" => Some(Self::Findings),
+            "launch" => Some(Self::Launch),
+            "provider" => Some(Self::Provider),
+            "history" => Some(Self::History),
+            "artifacts" => Some(Self::Artifacts),
+            "memory" => Some(Self::Memory),
+            _ => None,
+        }
+    }
+}
+
 /// Open the standalone dashboard: no scan runs until the user starts one.
 ///
 /// # Errors
@@ -114,6 +166,19 @@ pub fn run(
 /// [`GuiError::Graphics`] when no renderer can be created.
 pub fn run_dashboard() -> GuiResult<()> {
     let state = State::standalone();
+    run_app(state)?;
+    Ok(())
+}
+
+/// Open the standalone dashboard on a given tab.
+///
+/// # Errors
+///
+/// Returns [`GuiError::NoDisplay`] when no window server is available and
+/// [`GuiError::Graphics`] when no renderer can be created.
+pub fn run_dashboard_on(tab: StartTab) -> GuiResult<()> {
+    let mut state = State::standalone();
+    state.tab = tab.tab();
     run_app(state)?;
     Ok(())
 }
@@ -143,7 +208,7 @@ fn run_app(state: State) -> GuiResult<()> {
         ..iced::window::Settings::default()
     })
     .subscription(app::subscription)
-    .theme(|_state: &State| iced::Theme::Dark)
+    .theme(|state: &State| theme::theme(state.theme_mode))
     .run();
     result.map_err(GuiError::from)
 }

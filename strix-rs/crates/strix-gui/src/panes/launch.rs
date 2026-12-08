@@ -1,10 +1,11 @@
 //! The launch wizard: the fields of a scan and the button that starts it.
 
-use iced::widget::{button, checkbox, column, container, row, text, text_input};
-use iced::{Element, Length};
+use iced::widget::{button, checkbox, space};
+use iced::Alignment;
 
 use crate::app::Message;
-use crate::theme;
+use crate::theme::{self, AppColumn, AppElement, AppRow, Palette};
+use crate::view::{field, ghost, primary};
 
 /// The fields of the wizard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +109,6 @@ impl WizardState {
         request.run_name = (!run_name.is_empty()).then(|| run_name.to_owned());
         request.scan_mode.clone_from(&self.scan_mode);
         request.scope_mode.clone_from(&self.scope_mode);
-        let _ = &self.max_turns;
         request.instruction = (!instruction.is_empty()).then(|| instruction.to_owned());
         request.max_turns = Some(self.max_turns);
         request.budget_tokens = (self.budget_tokens > 0).then_some(self.budget_tokens);
@@ -118,87 +118,125 @@ impl WizardState {
     }
 }
 
+/// A group of choices.
+fn choices<'a>(
+    palette: &'static Palette,
+    name: &str,
+    options: &[&str],
+    current: &str,
+    field: WizardField,
+) -> AppElement<'a> {
+    let mut buttons: Vec<AppElement<'a>> = vec![theme::text(name.to_owned())
+        .size(12)
+        .color(theme::muted(palette))
+        .into()];
+    for option in options {
+        let active = *option == current;
+        let button = if active {
+            button(theme::text((*option).to_owned()))
+                .style(theme::primary_style())
+                .on_press(Message::WizardChanged(field, (*option).to_owned()))
+        } else {
+            button(theme::text((*option).to_owned()))
+                .style(theme::ghost_style())
+                .on_press(Message::WizardChanged(field, (*option).to_owned()))
+        };
+        buttons.push(button.into());
+    }
+    let row: AppRow<'a> = theme::app_row(buttons)
+        .spacing(8)
+        .align_y(Alignment::Center);
+    row.into()
+}
+
 /// The launch pane.
 #[must_use]
-pub fn view(state: &WizardState, busy: bool) -> Element<'_, Message> {
-    let scan_row = row![
-        text("Scan mode").size(13),
-        button("quick").on_press(Message::WizardChanged(
-            WizardField::ScanMode,
-            "quick".to_owned()
-        )),
-        button("standard").on_press(Message::WizardChanged(
-            WizardField::ScanMode,
-            "standard".to_owned()
-        )),
-        button("deep").on_press(Message::WizardChanged(
-            WizardField::ScanMode,
-            "deep".to_owned()
-        )),
-        text(format!("(now: {})", state.scan_mode))
+pub fn view<'a>(state: &'a WizardState, busy: bool, palette: &'static Palette) -> AppElement<'a> {
+    let mut items: Vec<AppElement<'_>> = vec![
+        theme::text("Target")
             .size(12)
-            .color(theme::muted()),
-    ]
-    .spacing(6);
-
-    let scope_row = row![
-        text("Scope mode").size(13),
-        button("auto").on_press(Message::WizardChanged(
-            WizardField::ScopeMode,
-            "auto".to_owned()
-        )),
-        button("diff").on_press(Message::WizardChanged(
-            WizardField::ScopeMode,
-            "diff".to_owned()
-        )),
-        button("full").on_press(Message::WizardChanged(
-            WizardField::ScopeMode,
-            "full".to_owned()
-        )),
-        text(format!("(now: {})", state.scope_mode))
+            .color(theme::muted(palette))
+            .into(),
+        iced::widget::text_input("https://example.com", &state.target)
+            .on_input(|value| Message::WizardChanged(WizardField::Target, value))
+            .into(),
+        theme::text("Run name")
             .size(12)
-            .color(theme::muted()),
-    ]
-    .spacing(6);
-
-    let mut form = column![
-        text("Target").size(13),
-        text_input("https://example.com", &state.target)
-            .on_input(|value| Message::WizardChanged(WizardField::Target, value)),
-        text("Run name (optional)").size(13),
-        text_input("run-name", &state.run_name)
-            .on_input(|value| Message::WizardChanged(WizardField::RunName, value)),
-        scan_row,
-        scope_row,
-        text("Instructions (optional)").size(13),
-        text_input("focus on the login flow", &state.instruction)
-            .on_input(|value| Message::WizardChanged(WizardField::Instruction, value)),
-        text("Token budget (0 = unlimited)").size(13),
-        text_input("0", &state.budget_tokens.to_string())
-            .on_input(|value| Message::WizardChanged(WizardField::Budget, value)),
+            .color(theme::muted(palette))
+            .into(),
+        iced::widget::text_input("run-name", &state.run_name)
+            .on_input(|value| Message::WizardChanged(WizardField::RunName, value))
+            .into(),
+        choices(
+            palette,
+            "Scan mode",
+            &SCAN_MODES,
+            &state.scan_mode,
+            WizardField::ScanMode,
+        ),
+        choices(
+            palette,
+            "Scope mode",
+            &SCOPE_MODES,
+            &state.scope_mode,
+            WizardField::ScopeMode,
+        ),
+        theme::text("Instructions")
+            .size(12)
+            .color(theme::muted(palette))
+            .into(),
+        iced::widget::text_input("focus on the login flow", &state.instruction)
+            .on_input(|value| Message::WizardChanged(WizardField::Instruction, value))
+            .into(),
+        theme::text("Token budget")
+            .size(12)
+            .color(theme::muted(palette))
+            .into(),
+        iced::widget::text_input("0 — unlimited", &state.budget_tokens.to_string())
+            .on_input(|value| Message::WizardChanged(WizardField::Budget, value))
+            .into(),
         checkbox(state.sandbox)
-            .label("run in the Docker sandbox")
-            .on_toggle(|value| { Message::WizardChanged(WizardField::Sandbox, value.to_string()) }),
-    ]
-    .spacing(6);
+            .label("run inside the Docker sandbox")
+            .on_toggle(|value| Message::WizardChanged(WizardField::Sandbox, value.to_string()))
+            .into(),
+        space::vertical().height(8.0).into(),
+    ];
 
     if let Some(error) = &state.error {
-        form = form.push(
-            text(error.clone())
+        items.push(
+            theme::text(error.clone())
                 .size(12)
-                .color(theme::severity_color("high")),
+                .color(palette.danger)
+                .into(),
         );
     }
 
-    let mut actions = row![].spacing(8);
+    let mut buttons: Vec<AppElement<'_>> = Vec::new();
     if busy {
-        actions = actions.push(text("preparing the run…").size(12).color(theme::muted()));
+        buttons.push(
+            theme::text("preparing the run…")
+                .size(12)
+                .color(theme::muted(palette))
+                .into(),
+        );
     } else {
-        actions = actions.push(button("Start scan").on_press(Message::StartScan));
+        buttons.push(primary("Start scan").on_press(Message::StartScan).into());
     }
-    form = form.push(actions);
+    let bar: AppRow<'_> = theme::app_row(buttons)
+        .spacing(8)
+        .align_y(Alignment::Center);
+    items.push(bar.into());
 
-    container(form).height(Length::Fill).into()
+    items.push(field(palette, "max turns", &state.max_turns.to_string()));
+
+    let body: AppColumn<'_> = theme::app_column(items).spacing(10);
+    theme::card(palette, "NEW SCAN", body.into())
+}
+
+/// A ghost button that is not bound to a message.
+#[must_use]
+pub fn hint(label: &str) -> AppElement<'_> {
+    ghost(label).into()
 }
 
 #[cfg(test)]

@@ -2,11 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, container, row, scrollable, table, text};
-use iced::{Element, Length};
+use iced::widget::{button, scrollable, table};
+use iced::{Alignment, Length};
 
 use crate::app::Message;
-use crate::theme;
+use crate::theme::{self, AppColumn, AppElement, AppRow, Palette};
+use crate::view::field;
 
 /// The directory the runs are recorded in.
 pub const RUNS_DIR: &str = "strix_runs";
@@ -144,77 +145,92 @@ pub fn load_run(path: &Path) -> Option<RunSummary> {
 
 /// The history pane.
 #[must_use]
-pub fn view(state: &HistoryState) -> Element<'_, Message> {
-    let header = row![
-        button("Reload").on_press(Message::ReloadHistory),
-        text(format!("{} run(s) in {RUNS_DIR}", state.runs.len()))
-            .size(12)
-            .color(theme::muted()),
-    ]
-    .spacing(8);
+pub fn view<'a>(state: &'a HistoryState, palette: &'static Palette) -> AppElement<'a> {
+    let header: AppRow<'_> = theme::app_row(vec![
+        button(theme::text("Reload".to_owned()))
+            .style(theme::ghost_style())
+            .on_press(Message::ReloadHistory)
+            .into(),
+        theme::text(format!("{} run(s) in {RUNS_DIR}", state.runs.len()))
+            .size(11)
+            .color(theme::muted(palette))
+            .into(),
+    ])
+    .spacing(8)
+    .align_y(Alignment::Center);
 
     if state.runs.is_empty() {
-        return column![
-            header,
-            text("No runs recorded yet.").size(13).color(theme::muted()),
-        ]
-        .spacing(8)
-        .into();
+        let body: AppColumn<'_> = theme::app_column(vec![
+            header.into(),
+            theme::text("No runs recorded yet.")
+                .size(13)
+                .color(theme::muted(palette))
+                .into(),
+        ])
+        .spacing(10);
+        return theme::card(palette, "RUNS", body.into());
     }
 
     let rows: Vec<RunSummary> = state.runs.clone();
-    let table_view = table(
+    let table_view: AppElement<'_> = table(
         [
-            table::column(text("Run"), |run: RunSummary| text(run.name)),
-            table::column(text("Status"), |run: RunSummary| {
-                text(run.status.clone()).color(theme::status_color(&run.status))
+            table::column(iced::widget::text("Run"), |run: RunSummary| {
+                iced::widget::text(run.name).size(13)
             }),
-            table::column(text("Mode"), |run: RunSummary| text(run.scan_mode.clone())),
-            table::column(text("Target"), |run: RunSummary| text(run.primary_target())),
-            table::column(text("Findings"), |run: RunSummary| {
-                text(run.findings.to_string())
+            table::column(iced::widget::text("Status"), |run: RunSummary| {
+                theme::pill(&run.status, theme::status_color(palette, &run.status))
             }),
-            table::column(text("Tokens"), |run: RunSummary| {
-                text(run.tokens.to_string())
+            table::column(iced::widget::text("Mode"), |run: RunSummary| {
+                iced::widget::text(run.scan_mode.clone()).size(12)
+            }),
+            table::column(iced::widget::text("Target"), |run: RunSummary| {
+                iced::widget::text(run.primary_target()).size(12)
+            }),
+            table::column(iced::widget::text("Findings"), |run: RunSummary| {
+                iced::widget::text(run.findings.to_string()).size(12)
+            }),
+            table::column(iced::widget::text("Tokens"), |run: RunSummary| {
+                iced::widget::text(run.tokens.to_string()).size(12)
             }),
         ],
         rows.clone(),
     )
-    .width(Length::Fill);
+    .width(Length::Fill)
+    .into();
 
-    let details: Element<'_, Message> = match state.selected() {
-        Some(run) => column![
-            text(format!("run: {}", run.name)).size(14),
-            text(format!("directory: {}", run.path.display()))
-                .size(12)
-                .color(theme::muted()),
-            text(format!(
-                "targets: {}",
-                if run.targets.is_empty() {
+    let details: AppElement<'_> = match state.selected() {
+        Some(run) => theme::app_column(vec![
+            field(palette, "run", &run.name),
+            field(palette, "directory", &run.path.display().to_string()),
+            field(
+                palette,
+                "targets",
+                &if run.targets.is_empty() {
                     "—".to_owned()
                 } else {
                     run.targets.join(", ")
-                }
-            ))
-            .size(12),
-        ]
-        .spacing(4)
+                },
+            ),
+            field(palette, "mode", &run.scan_mode),
+        ])
+        .spacing(6)
         .into(),
-        None => text("Select a run to see its details.")
+        None => theme::text("Select a run to see its details.")
             .size(12)
-            .color(theme::muted())
+            .color(theme::muted(palette))
             .into(),
     };
 
-    column![
-        header,
-        container(scrollable(table_view).height(Length::FillPortion(70)))
-            .height(Length::FillPortion(70)),
-        container(details).height(Length::FillPortion(30)),
-    ]
-    .spacing(8)
-    .height(Length::Fill)
-    .into()
+    let list: AppElement<'_> =
+        theme::app_container(scrollable(table_view).height(Length::FillPortion(70)))
+            .width(Length::Fill)
+            .into();
+    let info: AppElement<'_> = theme::app_container(details)
+        .height(Length::FillPortion(30))
+        .width(Length::Fill)
+        .into();
+    let body: AppColumn<'_> = theme::app_column(vec![header.into(), list, info]).spacing(10);
+    theme::card(palette, "RUNS", body.into())
 }
 
 #[cfg(test)]

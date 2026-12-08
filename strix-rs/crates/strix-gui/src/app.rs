@@ -21,11 +21,14 @@ use strix_tui::state::{Activity, TuiState, ACTIVITY_LIMIT};
 use strix_tui::{AgentActivity, RunStatus};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use crate::memory_worker::{MemoryWorker, Request, Response};
 use crate::panes::artifacts::ArtifactsState;
 use crate::panes::findings::FindingsState;
 use crate::panes::history::HistoryState;
 use crate::panes::launch::WizardState;
-use crate::panes::provider::ProviderState;
+use crate::panes::memory::{MemoryRow, MemoryState};
+use crate::panes::provider::{ProviderField, ProviderForm, ProviderState};
+use crate::theme::{Palette, ThemeMode};
 use crate::worker::UiEvent;
 
 /// How often the worker channels are drained.
@@ -56,17 +59,20 @@ pub enum Tab {
     History,
     /// The artifacts of the selected run.
     Artifacts,
+    /// The `SurrealDB` artifacts of the selected run.
+    Memory,
 }
 
 impl Tab {
     /// Every tab in display order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Monitor,
         Self::Findings,
         Self::Launch,
         Self::Provider,
         Self::History,
         Self::Artifacts,
+        Self::Memory,
     ];
 
     /// The tab title.
@@ -79,6 +85,7 @@ impl Tab {
             Self::Provider => "Provider",
             Self::History => "History",
             Self::Artifacts => "Artifacts",
+            Self::Memory => "Memory",
         }
     }
 
@@ -136,6 +143,20 @@ pub enum Message {
     StartScan,
     /// The provider check finished.
     ProviderChecked(Result<strix_run::ProviderStatus, String>),
+    /// A provider field changed.
+    ProviderChanged(ProviderField, String),
+    /// Write the provider configuration to the dotenv file.
+    SaveProvider,
+    /// The provider configuration was written.
+    ProviderSaved(Result<String, String>),
+    /// Open the memory store of the selected run.
+    OpenMemory,
+    /// Re-read the memory store.
+    ReloadMemory,
+    /// The worker answered.
+    MemoryAnswered(Response),
+    /// Read the rows of another table.
+    SelectMemoryTable(String),
     /// A link inside a rendered document was clicked.
     LinkClicked(String),
     /// Refresh the provider status.
@@ -148,6 +169,8 @@ pub enum Message {
     SelectArtifact(usize),
     /// A scan the wizard prepared is ready to attach.
     RunPrepared,
+    /// Switch between the dark and the light palette.
+    ToggleTheme,
 }
 
 /// Where a prepared run waits to be attached to the monitor.
@@ -198,6 +221,10 @@ pub struct State {
     pub history: HistoryState,
     /// The artifact viewer.
     pub artifacts: ArtifactsState,
+    /// The memory browser.
+    pub memory: MemoryState,
+    /// The worker that owns the embedded store.
+    pub memory_worker: Option<MemoryWorker>,
     /// Status line of the dashboard.
     pub message: String,
     /// Steering input buffer; `None` when closed.
@@ -218,6 +245,27 @@ pub struct State {
     pub error_tx: Option<std_mpsc::Sender<String>>,
     /// Where a prepared run waits to be attached to the monitor.
     pub prepared: Option<PreparedSlot>,
+    /// The colour scheme of the dashboard.
+    pub theme_mode: ThemeMode,
+}
+
+impl State {
+    /// The palette the dashboard draws with.
+    #[must_use]
+    pub fn palette(&self) -> &'static Palette {
+        match self.theme_mode {
+            ThemeMode::Dark => &Palette::DARK,
+            ThemeMode::Light => &Palette::LIGHT,
+        }
+    }
+}
+
+/// The colour scheme carried by the environment, if any.
+fn theme_mode_from_env() -> ThemeMode {
+    std::env::var("STRIX_GUI_THEME")
+        .ok()
+        .and_then(|raw| ThemeMode::parse(&raw))
+        .unwrap_or_default()
 }
 
 impl State {
@@ -239,6 +287,12 @@ impl State {
         projection.refresh_report(&report);
         let root_id = graph.root_id();
         let activity_log = ActivityLog::open(&report);
+        let settings = strix_config::Settings::from_env().unwrap_or_default();
+        let form = crate::panes::provider::ProviderForm::from_settings(&settings);
+        let env_path = strix_config::env_file::find_dotenv_from(
+            &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+        )
+        .unwrap_or_else(|| std::path::PathBuf::from(".env"));
         Self {
             tab: Tab::Monitor,
             projection,
@@ -252,9 +306,14 @@ impl State {
             }),
             findings: FindingsState::default(),
             wizard: WizardState::default(),
-            provider: ProviderState::default(),
+            provider: ProviderState {
+                form: ProviderForm { env_path, ..form },
+                ..ProviderState::default()
+            },
             history: HistoryState::default(),
             artifacts: ArtifactsState::default(),
+            memory: MemoryState::default(),
+            memory_worker: None,
             message: String::new(),
             steer_input: None,
             refresh_at: None,
@@ -265,12 +324,22 @@ impl State {
             outcome_tx,
             error_tx,
             prepared: None,
+            theme_mode: theme_mode_from_env(),
         }
     }
 
     /// Build an empty dashboard that can launch its own scans.
+    ///
+    /// The provider editor starts from the settings the environment carries,
+    /// so the form shows what the engine would use right now.
     #[must_use]
     pub fn standalone() -> Self {
+        let settings = strix_config::Settings::from_env().unwrap_or_default();
+        let form = crate::panes::provider::ProviderForm::from_settings(&settings);
+        let env_path = strix_config::env_file::find_dotenv_from(
+            &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+        )
+        .unwrap_or_else(|| std::path::PathBuf::from(".env"));
         let mut projection = TuiState::new("gui", "gui", "gui", 0, None);
         projection.status = RunStatus::Starting;
         Self {
@@ -279,9 +348,14 @@ impl State {
             run: None,
             findings: FindingsState::default(),
             wizard: WizardState::default(),
-            provider: ProviderState::default(),
+            provider: ProviderState {
+                form: ProviderForm { env_path, ..form },
+                ..ProviderState::default()
+            },
             history: HistoryState::default(),
             artifacts: ArtifactsState::default(),
+            memory: MemoryState::default(),
+            memory_worker: None,
             message: String::new(),
             steer_input: None,
             refresh_at: None,
@@ -295,12 +369,19 @@ impl State {
             outcome_tx: None,
             error_tx: None,
             prepared: None,
+            theme_mode: theme_mode_from_env(),
         }
     }
 
     /// Drain the worker channels and refresh the periodic projections.
     pub(crate) fn drain(&mut self) -> Drain {
         let mut conclusion = Drain::Continue;
+        // The memory worker answers on its own thread.
+        if let Some(worker) = self.memory_worker.as_mut() {
+            for response in worker.drain() {
+                apply_memory_answer(self, response);
+            }
+        }
         // The run is taken out of the state so the projection and the log can
         // be updated while the run is borrowed.
         let Some(mut run) = self.run.take() else {
@@ -455,6 +536,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             handle_key(state, &key, modifiers);
         }
         Message::Runtime(_) | Message::Keyboard(_) => {}
+        Message::ToggleTheme => return crate::run::toggle_theme(state),
         Message::SelectTab(tab) => state.tab = tab,
         Message::NextTab => state.tab = state.tab.next(),
         Message::PreviousTab => state.tab = state.tab.previous(),
@@ -481,6 +563,28 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::WizardChanged(field, value) => state.wizard.set(field, value),
         Message::StartScan => return crate::run::start_scan(state),
         Message::ProviderChecked(result) => state.provider.apply(result),
+        Message::ProviderChanged(field, value) => state.provider.form.set(field, value),
+        Message::SaveProvider => return crate::run::save_provider(state),
+        Message::ProviderSaved(result) => match result {
+            Ok(path) => state.provider.saved = Some(format!("saved to {path}")),
+            Err(error) => state.provider.saved = Some(format!("not saved: {error}")),
+        },
+        Message::OpenMemory => return crate::run::open_memory(state),
+        Message::ReloadMemory => {
+            if state.memory.open {
+                state.memory.opening = true;
+                if let Some(worker) = state.memory_worker.as_ref() {
+                    worker.send(Request::Counts);
+                }
+            }
+        }
+        Message::MemoryAnswered(response) => apply_memory_answer(state, response),
+        Message::SelectMemoryTable(table) => {
+            state.memory.table.clone_from(&table);
+            if let Some(worker) = state.memory_worker.as_ref() {
+                worker.send(Request::Rows { table, limit: 200 });
+            }
+        }
         Message::LinkClicked(url) => {
             state.message = format!("link: {url}");
         }
@@ -520,6 +624,55 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
     }
     Task::none()
+}
+
+/// Apply what the memory worker answered.
+fn apply_memory_answer(state: &mut State, response: Response) {
+    match response {
+        Response::Opened { location } => {
+            state.memory.opening = false;
+            state.memory.error = None;
+            let run = state.memory.run.clone().unwrap_or_else(|| location.clone());
+            state.memory.apply_store(run);
+            if let Some(worker) = state.memory_worker.as_ref() {
+                worker.send(Request::Counts);
+            }
+        }
+        Response::Rows(rows) => {
+            state.memory.opening = false;
+            state.memory.rows = rows
+                .into_iter()
+                .map(|record| {
+                    let id = record
+                        .get("id")
+                        .map(ToString::to_string)
+                        .unwrap_or_default();
+                    MemoryRow {
+                        title: crate::panes::memory::title_of(&record),
+                        detail: crate::panes::memory::detail_of(&record),
+                        json: serde_json::to_string_pretty(&record)
+                            .unwrap_or_else(|_| record.to_string()),
+                        id,
+                    }
+                })
+                .collect();
+        }
+        Response::Counts(counts) => {
+            state.memory.opening = false;
+            state.memory.counts = counts;
+            if let Some(worker) = state.memory_worker.as_ref() {
+                let table = state.memory.table.clone();
+                worker.send(Request::Rows { table, limit: 200 });
+            }
+        }
+        Response::Failed(error) => {
+            state.memory.opening = false;
+            state.memory.error = Some(error);
+        }
+        Response::Closed => {
+            state.memory.opening = false;
+        }
+    }
 }
 
 fn handle_key(state: &mut State, key: &Key, modifiers: Modifiers) {
@@ -833,8 +986,9 @@ mod tests {
     #[test]
     fn the_tabs_wrap_around() {
         assert_eq!(Tab::Monitor.next(), Tab::Findings);
-        assert_eq!(Tab::Monitor.previous(), Tab::Artifacts);
-        assert_eq!(Tab::Artifacts.next(), Tab::Monitor);
+        assert_eq!(Tab::Monitor.previous(), Tab::Memory);
+        assert_eq!(Tab::Memory.next(), Tab::Monitor);
+        assert_eq!(Tab::ALL.len(), 7);
     }
 
     #[test]

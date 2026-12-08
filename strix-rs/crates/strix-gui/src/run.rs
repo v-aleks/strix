@@ -9,6 +9,7 @@ use strix_report::ReportState;
 use strix_tui::RunStatus;
 
 use crate::app::{ActiveRun, Message, State};
+use crate::memory_worker::Request;
 use crate::worker::spawn_worker;
 
 /// A run the dashboard prepared itself.
@@ -59,6 +60,9 @@ pub async fn prepare_scan_with(
 }
 
 /// Start the scan the wizard describes.
+///
+/// The provider the editor holds is the one the scan talks to: the form is
+/// applied on top of the settings the environment carries.
 pub fn start_scan(state: &mut State) -> Task<Message> {
     let request = match state.wizard.to_request() {
         Ok(request) => request,
@@ -67,13 +71,21 @@ pub fn start_scan(state: &mut State) -> Task<Message> {
             return Task::none();
         }
     };
+    let mut settings = strix_config::Settings::from_env().unwrap_or_default();
+    match state.provider.form.to_settings(&settings) {
+        Ok(provider) => settings.provider = provider,
+        Err(error) => {
+            state.wizard.error = Some(error);
+            return Task::none();
+        }
+    }
     state.wizard.error = None;
     "preparing the run…".clone_into(&mut state.message);
     let slot = Arc::new(Mutex::new(None));
     state.prepared = Some(Arc::clone(&slot));
     Task::perform(
         async move {
-            let result = prepare_scan(request).await;
+            let result = prepare_scan_with(request, settings).await;
             if let Ok(mut guard) = slot.lock() {
                 *guard = Some(result);
             }
@@ -127,6 +139,81 @@ pub fn apply_prepared(state: &mut State, result: Result<PreparedRun, String>) ->
     state.quit_at = None;
     state.tab = crate::app::Tab::Monitor;
     state.message = format!("run {} started", prepared.run_id);
+    Task::none()
+}
+
+/// Switch between the dark and the light palette.
+///
+/// The choice is written to the dotenv file so the next start keeps it; a
+/// write failure does not stop the switch, it only shows in the status line.
+pub fn toggle_theme(state: &mut State) -> Task<Message> {
+    use crate::theme::ThemeMode;
+    state.theme_mode = match state.theme_mode {
+        ThemeMode::Dark => ThemeMode::Light,
+        ThemeMode::Light => ThemeMode::Dark,
+    };
+    let path = state.provider.form.env_path.clone();
+    let entries = vec![(
+        "STRIX_GUI_THEME".to_owned(),
+        state.theme_mode.as_str().to_owned(),
+    )];
+    match strix_config::env_file::update_env_file(&path, &entries) {
+        Ok(()) => state
+            .message
+            .clone_from(&format!("theme: {}", state.theme_mode.as_str())),
+        Err(error) => state.message = format!("theme switched, not saved: {error}"),
+    }
+    Task::none()
+}
+
+/// Write the provider configuration of the editor to the dotenv file.
+///
+/// # Errors
+///
+/// Returns the message of the editor when a field cannot be read.
+pub fn save_provider(state: &mut State) -> Task<Message> {
+    let entries = match state.provider.form.to_env_entries() {
+        Ok(entries) => entries,
+        Err(error) => {
+            state.provider.saved = Some(format!("not saved: {error}"));
+            return Task::none();
+        }
+    };
+    let path = state.provider.form.env_path.clone();
+    let result = strix_config::env_file::update_env_file(&path, &entries)
+        .map(|()| path.display().to_string());
+    Task::done(Message::ProviderSaved(result))
+}
+
+/// Open the memory store of the selected run.
+///
+/// The store is embedded: it lives in the run directory and is opened as a
+/// file, so no server has to run.
+pub fn open_memory(state: &mut State) -> Task<Message> {
+    let Some(run) = state.history.selected().cloned() else {
+        state.memory.apply_error("select a run first".to_owned());
+        return Task::none();
+    };
+    let location = crate::panes::memory::store_dir(&run.path);
+    if !location.is_dir() {
+        state
+            .memory
+            .apply_error(format!("{} keeps no memory store", run.name));
+        return Task::none();
+    }
+    let url = format!("surrealkv://{}", location.display());
+    state.memory.opening = true;
+    state.memory.error = None;
+    state.memory.run = Some(run.name.clone());
+
+    let worker = state
+        .memory_worker
+        .get_or_insert_with(crate::memory_worker::MemoryWorker::start);
+    worker.send(Request::Open {
+        url,
+        namespace: "strix_memory".to_owned(),
+        database: "memory".to_owned(),
+    });
     Task::none()
 }
 

@@ -33,7 +33,7 @@ strix-gui = { workspace = true, optional = true }
 [features]
 default = ["gui"]
 # Enables the native Iced dashboard behind `strix gui` / `--gui`.
-gui = ["dep:strix-gui"]
+gui = ["dep:strix-gui", "strix-gui/memory"]
 # Enables the real SurrealDB-backed agent memory.
 surreal = ["strix-memory/surreal"]
 

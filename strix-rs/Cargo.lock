@@ -6945,10 +6945,14 @@ name = "strix-gui"
 version = "0.1.0"
 dependencies = [
  "iced",
+ "iced_core",
+ "iced_renderer",
+ "iced_runtime",
  "serde_json",
  "strix-agent",
  "strix-config",
  "strix-llm",
+ "strix-memory",
  "strix-mock-llm",
  "strix-report",
  "strix-run",

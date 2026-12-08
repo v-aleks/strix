@@ -80,13 +80,24 @@ impl MemoryQuery {
                 "SELECT id, search::score(1) AS score FROM {table} \
                  WHERE search_text @1@ $phrase ORDER BY score DESC LIMIT {limit};"
             );
-            let rows = self.store.query(&sql, limit).await?;
+            let rows = self
+                .store
+                .query_with(
+                    &sql,
+                    &[("phrase".to_owned(), Value::String(trimmed.to_owned()))],
+                    limit,
+                )
+                .await?;
             for row in rows {
                 let id = row.get("id").map(ToString::to_string).unwrap_or_default();
                 let score = row.get("score").and_then(Value::as_f64);
                 let details = self
                     .store
-                    .query(&format!("SELECT * FROM {table} WHERE id = $id;"), 1)
+                    .query_with(
+                        &format!("SELECT * FROM {table} WHERE id = $id;"),
+                        &[("id".to_owned(), Value::String(id.clone()))],
+                        1,
+                    )
                     .await?;
                 let record = details.first().cloned().unwrap_or(Value::Null);
                 hits.push(SearchHit {
@@ -142,7 +153,14 @@ impl MemoryQuery {
              string::lowercase(target)) AND deleted = false \
              ORDER BY created_at DESC LIMIT {limit};"
         );
-        let rows = self.store.query(&sql, limit).await?;
+        let rows = self
+            .store
+            .query_with(
+                &sql,
+                &[("target".to_owned(), Value::String(trimmed.to_owned()))],
+                limit,
+            )
+            .await?;
         Ok(rows
             .into_iter()
             .map(|row| SearchHit {
@@ -196,7 +214,14 @@ impl MemoryQuery {
              WHERE string::contains(string::lowercase($content), string::lowercase($target)) \
              ORDER BY created_at DESC LIMIT {limit};"
         );
-        let rows = self.store.query(&sql, limit).await?;
+        let rows = self
+            .store
+            .query_with(
+                &sql,
+                &[("content".to_owned(), Value::String(trimmed.to_owned()))],
+                limit,
+            )
+            .await?;
         Ok(rows
             .into_iter()
             .map(|row| SearchHit {
