@@ -4,127 +4,18 @@
 //! configuration, and `strix agent`, which runs the agent loop against it. The
 //! scan CLI itself arrives with a later phase.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
 use clap::{Parser, Subcommand};
-use strix_agent::graph::{coordinator_message, ChildOutcome, ChildRunner, ChildSpec};
-use strix_agent::{system_prompt, Agent, AgentConfig, AgentEvent, SessionStore};
-use strix_config::Settings;
-use strix_integrations::{McpManager, WebTools};
-use strix_llm::{preflight, ChatMessage, Client};
-use strix_proxy::ProxyTools;
-use strix_report::{ReportState, ReportToolset};
-use strix_runtime::{caido, Sandbox, SandboxConfig};
+use strix_agent::AgentEvent;
+use strix_llm::ChatMessage;
+use strix_report::ReportState;
+use strix_run::{PreparedRun, RunRequest};
+use strix_runtime::Sandbox;
 use strix_tools::ToolRegistry;
-
-struct CliChildRunner {
-    client: Client,
-    settings: Settings,
-    config: AgentConfig,
-    registry: ToolRegistry,
-    log: Arc<std::sync::Mutex<Option<std::fs::File>>>,
-    activity: Option<tokio::sync::mpsc::UnboundedSender<strix_tui::AgentActivity>>,
-}
-
-#[async_trait]
-impl ChildRunner for CliChildRunner {
-    async fn run_child(&self, spec: ChildSpec) -> Result<ChildOutcome, String> {
-        let input = coordinator_message(
-            &spec.parent_name,
-            &spec.parent_id,
-            "instruction",
-            "normal",
-            &spec.task,
-        );
-        let client = self.client.clone();
-        let settings = self.settings.clone();
-        let mut config = self.config.clone();
-        let log = Arc::clone(&self.log);
-        let activity = self.activity.clone();
-        let agent_id = spec.id.clone();
-        let agent_name = spec.name.clone();
-        config.system_prompt.push_str(
-            "\n\nYou are a SUBAGENT, not the root orchestrator. Execute the assigned task \
-             yourself using the available tools. Do not call create_agent: nested subagents \
-             are disabled. When the task is done, call finish_scan with a report of what you \
-             actually observed.",
-        );
-        let registry = self.registry.clone();
-        let id = spec.id.clone();
-        let depth = spec.depth;
-        let joined = tokio::task::spawn_blocking(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| format!("child runtime: {error}"))?;
-            let outcome = runtime.block_on(async move {
-                let mut child = Agent::new(client, settings, config)
-                    .with_registry(registry)
-                    .with_agent_identity(id, depth);
-                let sink = move |event: &AgentEvent| {
-                    if let Some(sender) = activity.as_ref() {
-                        let _ = sender.send(strix_tui::AgentActivity {
-                            agent_id: agent_id.clone(),
-                            agent_name: agent_name.clone(),
-                            event: event.clone(),
-                        });
-                    }
-                    let Ok(mut guard) = log.lock() else {
-                        return;
-                    };
-                    let Some(file) = guard.as_mut() else {
-                        return;
-                    };
-                    let line = match event {
-                        AgentEvent::TurnStarted(turn) => format!("turn {}", turn + 1),
-                        AgentEvent::AssistantText(text) => {
-                            format!("text {}", preview(text))
-                        }
-                        AgentEvent::ToolCall { name, arguments } => {
-                            format!("tool {name} {}", preview(arguments))
-                        }
-                        AgentEvent::ToolResult {
-                            name,
-                            success,
-                            content,
-                        } => format!(
-                            "result {name} [{}] {}",
-                            if *success { "ok" } else { "error" },
-                            preview(content)
-                        ),
-                        AgentEvent::Usage(_) => return,
-                        AgentEvent::Steered { text } => format!("steer {text}"),
-                        AgentEvent::Compacted { before, after } => {
-                            format!("compaction {before}->{after}")
-                        }
-                    };
-                    let _ = writeln!(file, "{agent_id} {agent_name} {line}");
-                };
-                child.run(ChatMessage::user(input), &sink).await
-            });
-            Ok::<ChildOutcome, String>(ChildOutcome {
-                success: matches!(
-                    outcome.stop,
-                    strix_agent::StopReason::Completed | strix_agent::StopReason::ScanFinished
-                ),
-                summary: outcome.final_text.unwrap_or_else(|| {
-                    format!("child stopped with reason {}", outcome.stop.as_str())
-                }),
-                findings: Vec::new(),
-                open_items: Vec::new(),
-                recommendations: Vec::new(),
-            })
-        })
-        .await
-        .map_err(|error| format!("child task failed: {error}"))??;
-        Ok(joined)
-    }
-}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -137,7 +28,18 @@ struct Cli {
     command: Option<Command>,
 }
 
-/// Options shared by `scan` and `tui`.
+/// Which front-end drives a scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UiMode {
+    /// Headless scan with console output.
+    Headless,
+    /// Native terminal UI.
+    Tui,
+    /// Native Iced dashboard.
+    Gui,
+}
+
+/// Options shared by `scan`, `tui` and `gui`.
 #[derive(Debug, clap::Args)]
 #[allow(clippy::struct_excessive_bools)]
 struct ScanOptions {
@@ -174,6 +76,9 @@ struct ScanOptions {
     /// Open the native TUI.
     #[arg(long)]
     tui: bool,
+    /// Open the native Iced dashboard (requires the `gui` feature).
+    #[arg(long)]
+    gui: bool,
     /// Use ASCII glyphs in the TUI.
     #[arg(long)]
     ascii: bool,
@@ -224,6 +129,16 @@ enum Command {
         #[command(flatten)]
         options: ScanOptions,
     },
+    /// Open the native Iced dashboard.
+    #[cfg(feature = "gui")]
+    Gui {
+        #[command(flatten)]
+        options: ScanOptions,
+    },
+    /// Open the standalone Iced dashboard: launch scans, browse runs and
+    /// artifacts.
+    #[cfg(feature = "gui")]
+    Dashboard,
     /// Run one agent loop against the configured provider.
     Agent {
         /// The user message that starts the run.
@@ -275,8 +190,12 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Doctor { json, env_file }) => run_doctor(json, env_file.as_deref()),
-        Some(Command::Scan { options }) => run_scan(options.into(), false),
-        Some(Command::Tui { options }) => run_scan(options.into(), true),
+        Some(Command::Scan { options }) => run_scan(options.into(), UiMode::Headless),
+        Some(Command::Tui { options }) => run_scan(options.into(), UiMode::Tui),
+        #[cfg(feature = "gui")]
+        Some(Command::Gui { options }) => run_scan(options.into(), UiMode::Gui),
+        #[cfg(feature = "gui")]
+        Some(Command::Dashboard) => run_dashboard(),
         Some(Command::Agent {
             prompt,
             target,
@@ -315,6 +234,7 @@ fn main() -> ExitCode {
                 fail_on: None,
                 instruction: None,
                 tui: false,
+                gui: false,
                 ascii: false,
                 no_color: false,
             },
@@ -355,6 +275,7 @@ struct AgentArgs {
     fail_on: Option<String>,
     instruction: Option<String>,
     tui: bool,
+    gui: bool,
     ascii: bool,
     no_color: bool,
 }
@@ -378,6 +299,7 @@ struct ScanArgs {
     run_dir: Option<PathBuf>,
     env_file: Option<PathBuf>,
     tui: bool,
+    gui: bool,
     ascii: bool,
     no_color: bool,
 }
@@ -402,8 +324,25 @@ impl From<ScanOptions> for ScanArgs {
             run_dir: options.run_dir,
             env_file: options.env_file,
             tui: options.tui,
+            gui: options.gui,
             ascii: options.ascii,
             no_color: options.no_color,
+        }
+    }
+}
+
+/// Open the standalone dashboard; it prepares its own runs.
+#[cfg(feature = "gui")]
+fn run_dashboard() -> ExitCode {
+    if let Err(error) = load_environment(None) {
+        eprintln!("strix dashboard: {error}");
+        return ExitCode::FAILURE;
+    }
+    match strix_gui::run_dashboard() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("strix dashboard: {error}");
+            ExitCode::FAILURE
         }
     }
 }
@@ -453,12 +392,15 @@ fn run_doctor(json: bool, env_file: Option<&Path>) -> ExitCode {
     }
 }
 
-fn run_scan(mut args: ScanArgs, force_tui: bool) -> ExitCode {
-    if force_tui {
-        args.tui = true;
+fn run_scan(mut args: ScanArgs, mode: UiMode) -> ExitCode {
+    args.tui = args.tui || matches!(mode, UiMode::Tui);
+    args.gui = args.gui || matches!(mode, UiMode::Gui);
+    if args.gui && !cfg!(feature = "gui") {
+        eprintln!("strix: the GUI was not compiled in; rebuild with the `gui` feature");
+        return ExitCode::FAILURE;
     }
-    if args.tui && args.json {
-        eprintln!("strix: --json cannot be combined with the TUI");
+    if (args.tui || args.gui) && args.json {
+        eprintln!("strix: --json cannot be combined with the TUI or GUI");
         return ExitCode::FAILURE;
     }
     let mut targets = args.targets;
@@ -547,6 +489,7 @@ fn run_scan(mut args: ScanArgs, force_tui: bool) -> ExitCode {
             fail_on: Some(fail_on),
             instruction: Some(instruction),
             tui: args.tui,
+            gui: args.gui,
             ascii: args.ascii,
             no_color: args.no_color,
         },
@@ -559,18 +502,30 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         eprintln!("strix agent: {error}");
         return ExitCode::FAILURE;
     }
-    let Some(input) = initial_message(args) else {
-        eprintln!("strix agent: pass --prompt or --target");
-        return ExitCode::FAILURE;
+
+    let request = RunRequest {
+        prompt: args.prompt.clone(),
+        target: args.target.clone(),
+        targets: args.targets.clone(),
+        system: args.system.clone(),
+        interactive: args.interactive,
+        max_turns: args.max_turns,
+        budget_tokens: args.budget_tokens,
+        sandbox: args.sandbox,
+        workspace: args.workspace.clone(),
+        caido: args.caido,
+        session: args.session.clone(),
+        resume: args.resume.clone(),
+        run_name: args.run_name.clone(),
+        run_dir: args.run_dir.clone(),
+        scan_mode: args.scan_mode.clone(),
+        scope_mode: args.scope_mode.clone(),
+        diff_base: args.diff_base.clone(),
+        fail_on: args.fail_on.clone(),
+        instruction: args.instruction.clone(),
+        want_activity: args.tui || args.gui,
     };
 
-    let settings = match Settings::from_env() {
-        Ok(settings) => settings,
-        Err(error) => {
-            eprintln!("strix agent: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
     let runtime = match runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -579,245 +534,43 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         }
     };
 
-    let client = match runtime.block_on(Client::connect(settings.provider.clone())) {
-        Ok(client) => client,
+    let prepared = match runtime.block_on(strix_run::prepare(&request)) {
+        Ok(prepared) => prepared,
         Err(error) => {
-            eprintln!("strix agent: cannot connect to the provider: {error}");
+            eprintln!("strix agent: {error}");
+            if matches!(error, strix_run::PrepareError::ProviderNotReady) {
+                eprintln!(
+                    "hint: start `llama-server` or `vllm serve`, or set LLM_API_BASE / \
+                     STRIX_LLM_PROVIDER"
+                );
+            }
             return ExitCode::FAILURE;
         }
     };
-    let report = runtime.block_on(preflight::check(&client));
-    if !report.is_ready() {
-        eprintln!("strix agent: the provider is not ready");
-        for warning in &report.warnings {
-            eprintln!("  - {warning}");
-        }
-        return ExitCode::FAILURE;
-    }
 
-    let system = args
-        .system
-        .clone()
-        .unwrap_or_else(|| system_prompt(args.interactive, args.target.as_deref()));
-    let context_tokens = report
-        .context_window
-        .unwrap_or_else(|| settings.context_window());
-    let mut config = AgentConfig::from_settings(&settings)
-        .with_system_prompt(system.clone())
-        .with_context_tokens(context_tokens)
-        .interactive(args.interactive);
-    if args.system.is_none() && std::env::var("STRIX_FULL_PROMPT").is_ok_and(|value| value == "1") {
-        if let Some(prompt) = strix_agent::prompt::render_full_prompt(
-            args.interactive,
-            args.target.as_deref(),
-            true,
-            false,
-        ) {
-            config.system_prompt = prompt;
-        }
-    }
-    if let Some(max_turns) = args.max_turns {
-        config = config.with_max_turns(max_turns);
-    }
-    if let Some(budget) = args.budget_tokens {
-        config = config.with_budget(Some(budget));
-    }
+    run_prepared(prepared, args, &runtime)
+}
 
-    let mut resumed = None;
-    let mut persisted = None;
-    let mut session_id = None;
-    if let Some(path) = args.session.as_deref() {
-        let store = match SessionStore::open(path) {
-            Ok(store) => store,
-            Err(error) => {
-                eprintln!("strix agent: cannot open the session database: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let id = if let Some(resume) = args.resume.as_deref() {
-            if !store.session_exists(resume).unwrap_or(false) {
-                eprintln!(
-                    "strix agent: session {resume} does not exist in {}",
-                    path.display()
-                );
-                return ExitCode::FAILURE;
-            }
-            match store.load(resume) {
-                Ok(messages) => resumed = Some(messages),
-                Err(error) => {
-                    eprintln!("strix agent: cannot load session {resume}: {error}");
-                    return ExitCode::FAILURE;
-                }
-            }
-            resume.to_owned()
-        } else {
-            match store.create_session(&settings.provider.model) {
-                Ok(id) => id,
-                Err(error) => {
-                    eprintln!("strix agent: cannot create a session: {error}");
-                    return ExitCode::FAILURE;
-                }
-            }
-        };
-        session_id = Some(id.clone());
-        persisted = Some((store, id));
-    } else if args.resume.is_some() {
-        eprintln!("strix agent: --resume requires --session");
-        return ExitCode::FAILURE;
-    }
+/// Execute a prepared run with the front-end the arguments selected.
+fn run_prepared(
+    prepared: PreparedRun,
+    args: &AgentArgs,
+    runtime: &tokio::runtime::Runtime,
+) -> ExitCode {
+    let PreparedRun {
+        agent,
+        input,
+        report_state,
+        graph_tools,
+        registry,
+        report_dir,
+        activity_rx,
+        sandbox,
+        session_id,
+        mcp_servers,
+        ..
+    } = prepared;
 
-    let run_id = args
-        .run_name
-        .clone()
-        .or_else(|| session_id.clone())
-        .unwrap_or_else(|| {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |duration| duration.as_millis());
-            format!("run-{stamp}")
-        });
-    let mut sandbox = None;
-    let mut registry: Option<ToolRegistry> = None;
-    if args.sandbox {
-        let mut sandbox_config = SandboxConfig::from_settings(&settings, &run_id);
-        if let Some(workspace) = args.workspace.as_ref() {
-            sandbox_config = sandbox_config.with_host_workspace(workspace.clone());
-        }
-        let started = match runtime.block_on(Sandbox::start(sandbox_config)) {
-            Ok(sandbox) => Arc::new(sandbox),
-            Err(error) => {
-                eprintln!("strix agent: cannot start the Docker sandbox: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        if args.caido {
-            let Some(command) = settings.runtime.caido_command.as_deref() else {
-                eprintln!(
-                    "strix agent: --caido requires STRIX_CAIDO_COMMAND (for example                      \"caido start\")"
-                );
-                let _ = runtime.block_on(started.stop());
-                return ExitCode::FAILURE;
-            };
-            let status = runtime.block_on(caido::start(
-                started.as_ref(),
-                caido::DEFAULT_CAIDO_PORT,
-                command,
-                std::time::Duration::from_secs(30),
-            ));
-            match status {
-                Ok(status) => eprintln!("caido: {}", status.detail),
-                Err(error) => {
-                    eprintln!("strix agent: cannot start Caido: {error}");
-                    let _ = runtime.block_on(started.stop());
-                    return ExitCode::FAILURE;
-                }
-            }
-        } else {
-            let status =
-                runtime.block_on(caido::status(started.as_ref(), caido::DEFAULT_CAIDO_PORT));
-            if !status.reachable {
-                eprintln!(
-                    "warning: the sandbox proxy is not reachable ({}); commands that honor \
-                     http_proxy will fail until Caido is started",
-                    status.detail
-                );
-            }
-        }
-        eprintln!(
-            "sandbox: {} (workspace {})",
-            started.name(),
-            started.host_workspace().display()
-        );
-        registry = Some(strix_runtime::sandbox_registry(Arc::clone(&started)));
-        sandbox = Some(started);
-    }
-
-    let report_dir = args
-        .run_dir
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("strix_runs").join(&run_id));
-    let mut report_state = ReportState::new(&run_id, report_dir.clone());
-    let mut all_targets: Vec<String> = args.targets.clone();
-    if let Some(target) = args.target.as_ref() {
-        all_targets.insert(0, target.clone());
-    }
-    if all_targets.is_empty() {
-        all_targets.push("agent-run".to_owned());
-    }
-    report_state.set_targets(serde_json::Value::Array(
-        all_targets
-            .iter()
-            .map(|target| serde_json::json!({"target": target, "type": classify_target(target)}))
-            .collect(),
-    ));
-    report_state.set_scan_mode(&args.scan_mode);
-    report_state.set_scope_mode(&args.scope_mode);
-    if let Some(instruction) = args.instruction.as_ref() {
-        report_state.set_instruction(instruction);
-    }
-    let diff_scope = if args.scope_mode == "diff" || args.diff_base.is_some() {
-        serde_json::json!({
-            "active": true,
-            "mode": if args.scope_mode == "diff" { "diff" } else { "auto" },
-            "base": args.diff_base,
-        })
-    } else {
-        serde_json::json!({"active": false})
-    };
-    report_state.set_diff_scope(diff_scope.clone());
-    report_state.set_scan_config(serde_json::json!({
-        "scan_mode": args.scan_mode,
-        "scope_mode": args.scope_mode,
-        "diff_scope": diff_scope,
-        "instruction": args.instruction,
-        "max_turns": args.max_turns,
-        "budget_tokens": args.budget_tokens,
-        "fail_on": args.fail_on,
-        "targets": all_targets,
-    }));
-    let report_toolset = ReportToolset::new(report_state);
-    let report_state = report_toolset.state();
-    let mut registry = registry.unwrap_or_else(ToolRegistry::core);
-    report_toolset.register_into(&mut registry);
-    WebTools::new().register_into(&mut registry);
-    ProxyTools::new().register_into(&mut registry);
-    let mcp = McpManager::from_env();
-    mcp.register_into(&mut registry);
-    let graph_tools = strix_agent::graph::GraphTools::new("Root Agent");
-    graph_tools.register_into(&mut registry);
-    let _ = std::fs::create_dir_all(&report_dir);
-    let (activity_tx, activity_rx) = if args.tui {
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        (Some(sender), Some(receiver))
-    } else {
-        (None, None)
-    };
-    let child_log = Arc::new(std::sync::Mutex::new(
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(report_dir.join("agents.log"))
-            .ok(),
-    ));
-    graph_tools.set_runner(Arc::new(CliChildRunner {
-        client: client.clone(),
-        settings: settings.clone(),
-        config: config.clone(),
-        registry: registry.clone(),
-        log: child_log,
-        activity: activity_tx.clone(),
-    }));
-    let root_id = graph_tools.root_id();
-    let state_registry = registry.clone();
-
-    let mut agent = Agent::new(client, settings, config).with_agent_identity(root_id, 0);
-    if let Some(messages) = resumed {
-        agent = agent.with_messages(messages);
-    }
-    if let Some((store, id)) = persisted {
-        agent = agent.with_session(store, id);
-    }
-    agent = agent.with_registry(registry);
     let json = args.json;
     let progress_state = Arc::clone(&report_state);
     let progress_turns = Arc::new(AtomicU32::new(0));
@@ -873,7 +626,21 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         }
     };
 
-    let outcome = if args.tui {
+    let end_context = RunEndContext {
+        report_state: &report_state,
+        graph_tools: &graph_tools,
+        state_registry: &registry,
+        sandbox: sandbox.as_ref(),
+        report_dir: &report_dir,
+        runtime,
+    };
+    let mut agent = agent;
+    let outcome = if args.gui {
+        match gui_front_end(agent, input, activity_rx, &end_context) {
+            Some(outcome) => outcome,
+            None => return ExitCode::FAILURE,
+        }
+    } else if args.tui {
         let config = strix_tui::TuiConfig {
             ascii: args.ascii,
             color: !args.no_color,
@@ -895,29 +662,7 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
                 error: outcome.error,
             },
             Err(error) => {
-                if let Ok(mut state) = report_state.lock() {
-                    if let Err(save_error) = state.save(false) {
-                        eprintln!("warning: could not write report artifacts: {save_error}");
-                    }
-                }
-                graph_tools.stop_all();
-                if let Ok(json) = serde_json::to_string_pretty(&graph_tools.snapshot_value()) {
-                    let _ = std::fs::write(report_dir.join("agent_graph.json"), json);
-                }
-                if let Some(snapshot) = state_registry.state_snapshot() {
-                    if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
-                        let _ = std::fs::write(report_dir.join("agent_state.json"), json);
-                    }
-                }
-                if let Some(sandbox) = sandbox.as_ref() {
-                    let _ = runtime.block_on(sandbox.stop());
-                }
-                let _ = std::fs::write(report_dir.join("tui_error.log"), format!("{error}\n"));
-                eprintln!("strix tui: {error}");
-                eprintln!(
-                    "diagnostics: {}",
-                    report_dir.join("tui_error.log").display()
-                );
+                record_front_end_failure("tui", &error.to_string(), &end_context);
                 return ExitCode::FAILURE;
             }
         }
@@ -967,7 +712,7 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
     if let Ok(json) = serde_json::to_string_pretty(&graph_tools.snapshot_value()) {
         let _ = std::fs::write(report_dir.join("agent_graph.json"), json);
     }
-    if let Some(snapshot) = state_registry.state_snapshot() {
+    if let Some(snapshot) = registry.state_snapshot() {
         if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
             let _ = std::fs::write(report_dir.join("agent_state.json"), json);
         }
@@ -993,7 +738,7 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
                 "workspace": sandbox.host_workspace().display().to_string(),
             })),
             "report_dir": report_dir.display().to_string(),
-            "mcp_connections": mcp.config().servers.iter().map(|server| &server.name).collect::<Vec<_>>(),
+            "mcp_connections": mcp_servers,
         });
         match serde_json::to_string_pretty(&payload) {
             Ok(text) => println!("{text}"),
@@ -1018,25 +763,19 @@ fn run_agent(args: &AgentArgs, env_file: Option<&Path>) -> ExitCode {
         }
     }
 
-    if let Some(threshold) = args.fail_on.as_deref().filter(|_| !args.tui) {
+    if let Some(threshold) = args.fail_on.as_deref().filter(|_| !args.tui && !args.gui) {
         let failed = report_state
             .lock()
             .is_ok_and(|state| state.findings_fail(threshold));
         if failed {
-            if !args.json {
+            if !json {
                 eprintln!("fail-on: a finding at or above `{threshold}` was filed");
             }
             return ExitCode::from(2);
         }
-        return match outcome.stop {
-            strix_agent::StopReason::ProviderError | strix_agent::StopReason::EmptyResponse => {
-                ExitCode::FAILURE
-            }
-            _ => ExitCode::SUCCESS,
-        };
     }
 
-    if args.tui {
+    if args.tui || args.gui {
         return ExitCode::SUCCESS;
     }
 
@@ -1061,33 +800,7 @@ fn load_environment(explicit: Option<&Path>) -> Result<(), String> {
     strix_cli::doctor::load_default_env().map(|_| ())
 }
 
-fn classify_target(target: &str) -> &'static str {
-    if target.starts_with("http://") || target.starts_with("https://") {
-        "url"
-    } else if target.starts_with("git@")
-        || target.to_ascii_lowercase().ends_with(".git")
-        || target.starts_with("git+")
-    {
-        "repository"
-    } else if Path::new(target).exists() {
-        "local_code"
-    } else if target.parse::<std::net::IpAddr>().is_ok() {
-        "ip"
-    } else {
-        "domain"
-    }
-}
-
-fn initial_message(args: &AgentArgs) -> Option<String> {
-    if let Some(prompt) = args.prompt.as_ref().filter(|text| !text.trim().is_empty()) {
-        return Some(prompt.clone());
-    }
-    args.target
-        .as_ref()
-        .filter(|target| !target.trim().is_empty())
-        .map(|target| format!("Assess the security of this target and report the result: {target}"))
-}
-
+/// A short, single-line preview of a tool payload.
 fn preview(content: &str) -> String {
     const MAX: usize = 600;
     if content.chars().count() <= MAX {
@@ -1104,9 +817,87 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|error| format!("cannot start the async runtime: {error}"))
 }
 
+/// Everything a run needs to persist its end state after a front-end stops.
+struct RunEndContext<'a> {
+    report_state: &'a Arc<Mutex<ReportState>>,
+    graph_tools: &'a strix_agent::graph::GraphTools,
+    state_registry: &'a ToolRegistry,
+    sandbox: Option<&'a Arc<Sandbox>>,
+    report_dir: &'a Path,
+    runtime: &'a tokio::runtime::Runtime,
+}
+
+/// Persist diagnostics and shut everything down after a front-end failure.
+fn record_front_end_failure(label: &str, error: &str, context: &RunEndContext<'_>) {
+    if let Ok(mut state) = context.report_state.lock() {
+        if let Err(save_error) = state.save(false) {
+            eprintln!("warning: could not write report artifacts: {save_error}");
+        }
+    }
+    context.graph_tools.stop_all();
+    if let Ok(json) = serde_json::to_string_pretty(&context.graph_tools.snapshot_value()) {
+        let _ = std::fs::write(context.report_dir.join("agent_graph.json"), json);
+    }
+    if let Some(snapshot) = context.state_registry.state_snapshot() {
+        if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
+            let _ = std::fs::write(context.report_dir.join("agent_state.json"), json);
+        }
+    }
+    if let Some(sandbox) = context.sandbox {
+        let _ = context.runtime.block_on(sandbox.stop());
+    }
+    let log_path = context.report_dir.join(format!("{label}_error.log"));
+    let _ = std::fs::write(&log_path, format!("{error}\n"));
+    eprintln!("strix {label}: {error}");
+    eprintln!("diagnostics: {}", log_path.display());
+}
+
+/// Run the native Iced dashboard front-end.
+#[cfg(feature = "gui")]
+fn gui_front_end(
+    agent: strix_agent::Agent,
+    input: String,
+    activity_rx: Option<tokio::sync::mpsc::UnboundedReceiver<strix_tui::AgentActivity>>,
+    context: &RunEndContext<'_>,
+) -> Option<strix_agent::RunOutcome> {
+    match strix_gui::run(
+        agent,
+        ChatMessage::user(input),
+        Arc::clone(context.report_state),
+        context.graph_tools.clone(),
+        activity_rx,
+    ) {
+        Ok(outcome) => Some(strix_agent::RunOutcome {
+            stop: outcome.stop,
+            turns: outcome.turns,
+            usage: outcome.usage,
+            budget_used: outcome.usage.total_tokens,
+            final_text: outcome.final_text,
+            error: outcome.error,
+        }),
+        Err(error) => {
+            record_front_end_failure("gui", &error.to_string(), context);
+            None
+        }
+    }
+}
+
+/// Stub kept so `run_agent` compiles without the `gui` feature; `run_scan`
+/// rejects `--gui` before this point in that configuration.
+#[cfg(not(feature = "gui"))]
+#[allow(unused_variables, clippy::needless_pass_by_value)]
+fn gui_front_end(
+    _agent: strix_agent::Agent,
+    _input: String,
+    _activity_rx: Option<tokio::sync::mpsc::UnboundedReceiver<strix_tui::AgentActivity>>,
+    _context: &RunEndContext<'_>,
+) -> Option<strix_agent::RunOutcome> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::classify_target;
+    use strix_run::classify_target;
 
     #[test]
     fn targets_are_classified_for_run_json() {

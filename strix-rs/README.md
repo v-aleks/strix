@@ -20,9 +20,12 @@
 | `strix-proxy` | локальный capture-store, `send_request`, list/view/repeat, sitemap, scope |
 | `strix-agent/graph` | граф агентов, coordinator-сообщения, inline child runner |
 | `strix-tui` | нативный htop-style TUI (ratatui/crossterm), без Go-sidecar |
+| `strix-gui` | нативный дашборд на Iced: монитор скана, находки, мастер запуска, история, артефакты |
+| `strix-run` | общий конвейер запуска: провайдер, песочница, память, инструменты, граф |
 | `strix-skills` | 78 встроенных markdown-паков с проверкой целостности |
-| `strix-cli` | точка входа CLI (`doctor`, `scan`, `tui`, `agent`) |
+| `strix-cli` | точка входа CLI (`doctor`, `scan`, `tui`, `gui`, `dashboard`, `agent`) |
 | `strix-mock-llm` | mock `llama.cpp`/`vLLM` со сценариями отказа |
+| `strix-memory` | память агента: все артефакты скана в `SurrealDB 4` |
 | `strix-contracts` | контрактные тесты по golden-фикстурам |
 
 ## Сборка и проверка
@@ -45,6 +48,43 @@ uv run python scripts/export_golden_fixtures.py
 
 Результат: `crates/strix-contracts/tests/fixtures/golden/` — 40 сценариев и
 JSON-схемы 43 инструментов агента.
+
+## Память агента
+
+Крейт `strix-memory` хранит в `SurrealDB 4` всё, что агент порождает за
+прогон: находки, покрытие, заметки, задачи, модели угроз, сообщения между
+агентами, вызовы инструментов, HTTP-обмены, журнал обращений к провайдеру и
+граф агентов. Файлы под `strix_runs/<run>/` остаются источником истины:
+база — зеркало и индекс для recall.
+
+Память выключена по умолчанию. Чтобы её включить, соберите движок с
+клиентом `SurrealDB` и задайте переменные окружения:
+
+```bash
+cargo build --release --features strix-memory/surreal
+
+export STRIX_MEMORY_ENABLED="true"
+# Пустой адрес — база живёт внутри прогона (strix_runs/<run>/memory).
+export STRIX_MEMORY_URL=""
+# Или общий доступ между прогонами:
+# export STRIX_MEMORY_URL="ws://127.0.0.1:8000"
+# export STRIX_MEMORY_USER="root"
+# export STRIX_MEMORY_PASS="root"
+```
+
+Поднять сервер SurrealDB 4:
+
+```bash
+docker run --rm -p 8000:8000 surrealdb/surrealdb:v4.0.2 start \
+  --user root --pass root surrealkv://strix-memory
+```
+
+Агент получает инструмент `search_memory` (поиск по находкам, заметкам и
+покрытию прошлых прогонов) и брифинг «Prior knowledge» на старте скана по
+совпадающему target'у. Недоступность базы никогда не роняет скан: события
+отбрасываются и считаются, а состояние видно в `strix doctor`.
+
+Полное описание — в [`CONTRACT.md`](CONTRACT.md) §15.
 
 ## Провайдеры
 
@@ -89,6 +129,19 @@ cargo run -p strix-cli -- scan --target https://lab.lemara.tech --scan-mode quic
 cargo run -p strix-cli -- tui --target https://lab.lemara.tech --scan-mode quick
 # q — выйти, p — пауза, s — steering, a — канал агента, Tab — панель, ? — помощь
 ```
+
+Нативный дашборд на Iced (`wgpu` с автоматическим откатом на `tiny-skia`):
+
+```bash
+cargo run -p strix-cli -- gui --target https://lab.lemara.tech --scan-mode quick
+cargo run -p strix-cli -- dashboard        # автономный дашборд
+# вкладки: Monitor, Findings, Launch, Provider, History, Artifacts
+# Ctrl+P — пауза, Ctrl+S — steering, Ctrl+Q — остановка, Tab — вкладки
+```
+
+Дашборд запускает сканы сам (вкладка Launch), показывает находки с деталями,
+готовность провайдера, историю прогонов в `strix_runs/` и артефакты выбранного
+прогона. Сборка без GUI: `cargo build --release --no-default-features`.
 
 Диалоговый цикл агента:
 

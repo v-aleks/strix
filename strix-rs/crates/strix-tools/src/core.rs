@@ -87,6 +87,11 @@ pub trait Tool: Send + Sync {
     fn state_snapshot(&self) -> Option<Value> {
         None
     }
+
+    /// The shared state a tool owns, when several tools share one.
+    fn state_handle(&self) -> Option<crate::state::SharedToolsState> {
+        None
+    }
 }
 
 /// The set of tools available to one agent.
@@ -110,6 +115,15 @@ impl ToolRegistry {
             tools,
             limits: OutputLimits::default(),
         }
+    }
+
+    /// The shared state of the stateful tools, when the registry has any.
+    ///
+    /// The memory store is attached to that state, so the notes, todos and
+    /// threat models the agents write can be mirrored.
+    #[must_use]
+    pub fn state(&self) -> Option<crate::state::SharedToolsState> {
+        self.tools.iter().find_map(|tool| tool.state_handle())
     }
 
     /// Use the given result bounds.
@@ -268,7 +282,7 @@ impl FinishScanTool {
         .filter(|field| {
             args.get(*field)
                 .and_then(Value::as_str)
-                .map_or(true, |value| value.trim().is_empty())
+                .is_none_or(|value| value.trim().is_empty())
         })
         .collect()
     }

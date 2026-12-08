@@ -13,6 +13,7 @@ pub mod bound;
 pub mod coerce;
 pub mod core;
 pub mod fixture;
+pub mod memory;
 pub mod spec;
 mod state;
 

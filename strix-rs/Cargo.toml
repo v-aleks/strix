@@ -11,15 +11,22 @@ members = [
     "crates/strix-skills",
     "crates/strix-proxy",
     "crates/strix-tui",
+    "crates/strix-gui",
+    "crates/strix-run",
     "crates/strix-cli",
     "crates/strix-mock-llm",
     "crates/strix-contracts",
+    "crates/strix-memory",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+# 1.95 is the effective floor of the dependency graph: the `surrealdb` crate
+# pulls in `sysinfo` (1.95) and `geo`/`rstar`/`roaring` (1.90). Declaring a
+# lower MSRV would let `cargo build` succeed here and fail for anyone on the
+# older toolchain, so the floor is stated where it is real.
+rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/usestrix/strix"
 
@@ -56,6 +63,9 @@ strix-integrations = { path = "crates/strix-integrations" }
 strix-skills = { path = "crates/strix-skills" }
 strix-proxy = { path = "crates/strix-proxy" }
 strix-tui = { path = "crates/strix-tui" }
+strix-gui = { path = "crates/strix-gui" }
+strix-run = { path = "crates/strix-run" }
+strix-memory = { path = "crates/strix-memory" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -71,14 +81,13 @@ uuid = { version = "1", features = ["v4"] }
 clap = { version = "4", features = ["derive", "env"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 bollard = "0.18"
-serde_yaml = "0.9"
 minijinja = "2"
 async-trait = "0.1"
 sha2 = "0.10"
 chrono = { version = "0.4", features = ["clock"] }
 ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
 crossterm = "0.28"
-unicode-width = "0.2"
+iced = { version = "0.14", features = ["markdown", "tokio"] }
 
 [profile.release]
 opt-level = 3

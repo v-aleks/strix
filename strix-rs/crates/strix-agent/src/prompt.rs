@@ -54,6 +54,21 @@ pub fn render_full_prompt(
     is_root: bool,
     parallel_tool_calls: bool,
 ) -> Option<String> {
+    render_full_prompt_with_briefing(interactive, target, is_root, parallel_tool_calls, "")
+}
+
+/// Render the full prompt, with a prior-knowledge briefing in front of it.
+///
+/// The briefing carries what earlier scans already learned about the target,
+/// so the agent does not repeat work that is already closed.
+#[must_use]
+pub fn render_full_prompt_with_briefing(
+    interactive: bool,
+    target: Option<&str>,
+    is_root: bool,
+    parallel_tool_calls: bool,
+    briefing: &str,
+) -> Option<String> {
     use minijinja::{context, AutoEscape, Environment, UndefinedBehavior};
     use std::collections::BTreeMap;
 
@@ -98,7 +113,11 @@ pub fn render_full_prompt(
             }),
         })
         .ok()?;
-    Some(rendered.replace("<cache_point>", "").trim().to_owned())
+    let mut rendered = rendered.replace("<cache_point>", "").trim().to_owned();
+    if !briefing.trim().is_empty() {
+        rendered = format!("{briefing}\n\n{rendered}");
+    }
+    Some(rendered)
 }
 
 #[cfg(test)]

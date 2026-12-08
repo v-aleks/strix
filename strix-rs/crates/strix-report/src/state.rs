@@ -65,6 +65,8 @@ pub struct ReportState {
     final_scan_result: Option<String>,
     coverage: Vec<CoverageEntry>,
     saved_ids: HashSet<String>,
+    /// Where the scan's artifacts are mirrored, when memory is enabled.
+    memory: Option<std::sync::Arc<dyn strix_memory::MemorySink>>,
 }
 
 impl ReportState {
@@ -93,7 +95,16 @@ impl ReportState {
             final_scan_result: None,
             coverage: Vec::new(),
             saved_ids: HashSet::new(),
+            memory: None,
         }
+    }
+
+    /// Mirror the scan's artifacts into the memory store.
+    ///
+    /// Without a sink the report behaves exactly as before: memory is an
+    /// addition to the engine, never a condition for running it.
+    pub fn with_memory(&mut self, sink: std::sync::Arc<dyn strix_memory::MemorySink>) {
+        self.memory = Some(sink);
     }
 
     /// Set the run targets.
@@ -143,7 +154,7 @@ impl ReportState {
             finding
                 .get("severity")
                 .and_then(Value::as_str)
-                .map_or(true, |severity| rank(severity) <= threshold)
+                .is_none_or(|severity| rank(severity) <= threshold)
         })
     }
 
@@ -267,8 +278,90 @@ impl ReportState {
         fields
             .entry("finding_class".to_owned())
             .or_insert_with(|| json!("dynamic"));
-        self.findings.push(Value::Object(fields));
+        let finding = Value::Object(fields);
+        self.record_finding(&id, &finding, false);
+        self.findings.push(finding);
         Ok(id)
+    }
+
+    /// Mirror one coverage entry into the memory store.
+    fn record_coverage_entry(
+        &self,
+        surface: &str,
+        risk_area: &str,
+        outcome: &str,
+        evidence: &str,
+        recorded_by: &str,
+        updated_at: &str,
+    ) {
+        let Some(sink) = self.memory.clone() else {
+            return;
+        };
+        let entry_id = format!("{}-{}", self.coverage.len() + 1, surface);
+        sink.record(strix_memory::MemoryEvent::Coverage(
+            strix_memory::CoverageRecord {
+                run_id: self.run_id.clone(),
+                entry_id,
+                surface: surface.to_owned(),
+                risk_area: risk_area.to_owned(),
+                outcome: outcome.to_owned(),
+                evidence: evidence.to_owned(),
+                recorded_by: recorded_by.to_owned(),
+                previous_outcomes: None,
+                updated_at: updated_at.to_owned(),
+            },
+        ));
+    }
+
+    /// Mirror one finding into the memory store.
+    fn record_finding(&self, finding_id: &str, finding: &Value, deleted: bool) {
+        let Some(sink) = self.memory.clone() else {
+            return;
+        };
+        let text = |key: &str| {
+            finding
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_default()
+        };
+        let optional = |key: &str| {
+            finding
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .filter(|value| !value.is_empty())
+        };
+        sink.record(strix_memory::MemoryEvent::Finding(
+            strix_memory::FindingRecord {
+                run_id: self.run_id.clone(),
+                finding_id: finding_id.to_owned(),
+                title: text("title"),
+                severity: text("severity"),
+                finding_class: text("finding_class"),
+                target: optional("target"),
+                description: text("description"),
+                impact: optional("impact"),
+                evidence: optional("evidence"),
+                remediation: optional("remediation_steps"),
+                cvss: finding.get("cvss").and_then(Value::as_f64),
+                cwe: optional("cwe"),
+                cve: optional("cve"),
+                code_locations: finding
+                    .get("code_locations")
+                    .and_then(Value::as_array)
+                    .cloned(),
+                agent_id: optional("agent_id"),
+                agent_name: optional("agent_name"),
+                deleted,
+                update_history: finding
+                    .get("update_history")
+                    .and_then(Value::as_array)
+                    .cloned(),
+                created_at: crate::now_display(),
+                updated_at: crate::now_display(),
+            },
+        ));
     }
 
     /// Record one covered surface.
@@ -281,6 +374,7 @@ impl ReportState {
         recorded_by: &str,
     ) {
         let now = crate::now_display();
+        self.record_coverage_entry(surface, risk_area, outcome, evidence, recorded_by, &now);
         self.coverage.push(CoverageEntry {
             surface: surface.to_owned(),
             risk_area: risk_area.to_owned(),
@@ -367,7 +461,9 @@ impl ReportState {
             "reason": reason,
         }));
         object.insert("update_history".to_owned(), Value::Array(history));
-        Ok(self.findings[index].clone())
+        let revised = self.findings[index].clone();
+        self.record_finding(id, &revised, false);
+        Ok(revised)
     }
 
     /// Record the run's LLM usage in `run.json`.
@@ -415,6 +511,7 @@ impl ReportState {
         };
         let removed = self.findings.remove(index);
         self.saved_ids.remove(id);
+        self.record_finding(id, &removed, true);
         self.deleted_findings.push(removed);
         Ok(())
     }

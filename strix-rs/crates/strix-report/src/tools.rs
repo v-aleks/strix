@@ -438,17 +438,17 @@ impl ReportTool {
             .findings()
             .iter()
             .filter(|finding| {
-                severity.as_ref().map_or(true, |value| {
+                severity.as_ref().is_none_or(|value| {
                     finding.get("severity").and_then(Value::as_str) == Some(value)
                 })
             })
             .filter(|finding| {
-                class.as_ref().map_or(true, |value| {
+                class.as_ref().is_none_or(|value| {
                     finding.get("finding_class").and_then(Value::as_str) == Some(value)
                 })
             })
             .filter(|finding| {
-                target.as_ref().map_or(true, |value| {
+                target.as_ref().is_none_or(|value| {
                     ["target", "endpoint"].iter().any(|key| {
                         finding
                             .get(*key)
@@ -458,7 +458,7 @@ impl ReportTool {
                 })
             })
             .filter(|finding| {
-                search.as_ref().map_or(true, |value| {
+                search.as_ref().is_none_or(|value| {
                     ["title", "description"].iter().any(|key| {
                         finding
                             .get(*key)

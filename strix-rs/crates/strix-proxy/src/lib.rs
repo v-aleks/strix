@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
+use strix_memory::{HttpExchangeRecord, MemoryEvent, MemorySink};
 use strix_tools::fixture::fixture_spec;
 use strix_tools::{Tool, ToolContext, ToolRegistry, ToolResponse, ToolSpec};
 
@@ -50,11 +51,16 @@ struct ProxyState {
     next_scope: u64,
 }
 
+/// Where the captured exchanges are mirrored, and the run they belong to.
+pub type MemorySlot = (Arc<dyn MemorySink>, String);
+
 /// A capture store shared by all proxy tools.
 #[derive(Clone)]
 pub struct ProxyTools {
     state: Arc<Mutex<ProxyState>>,
     client: reqwest::Client,
+    /// Where the captured exchanges are mirrored, when memory is enabled.
+    memory: Arc<Mutex<Option<MemorySlot>>>,
 }
 
 impl ProxyTools {
@@ -69,6 +75,14 @@ impl ProxyTools {
         Self {
             state: Arc::new(Mutex::new(ProxyState::default())),
             client,
+            memory: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Mirror the captured exchanges into the memory store.
+    pub fn set_memory(&self, sink: Arc<dyn MemorySink>, run_id: impl Into<String>) {
+        if let Ok(mut slot) = self.memory.lock() {
+            *slot = Some((sink, run_id.into()));
         }
     }
 
@@ -106,12 +120,41 @@ impl ProxyTools {
     }
 
     fn record(&self, exchange: Exchange) {
+        self.mirror(&exchange);
         if let Ok(mut state) = self.state.lock() {
             if state.exchanges.len() >= MAX_EXCHANGES {
                 state.exchanges.remove(0);
             }
             state.exchanges.push(exchange);
         }
+    }
+
+    /// Mirror one exchange into the memory store.
+    fn mirror(&self, exchange: &Exchange) {
+        let slot = self.memory.lock().ok().and_then(|slot| slot.clone());
+        let Some((sink, run_id)) = slot else {
+            return;
+        };
+        let headers = |map: &BTreeMap<String, String>| {
+            serde_json::Value::Object(
+                map.iter()
+                    .map(|(key, value)| (key.clone(), serde_json::Value::String(value.clone())))
+                    .collect(),
+            )
+        };
+        sink.record(MemoryEvent::HttpExchange(HttpExchangeRecord {
+            run_id,
+            exchange_id: exchange.id.clone(),
+            method: exchange.method.clone(),
+            url: exchange.url.clone(),
+            status: exchange.status,
+            request_headers: Some(headers(&exchange.request_headers)),
+            request_body: Some(exchange.request_body.clone()),
+            response_headers: Some(headers(&exchange.response_headers)),
+            response_body: Some(exchange.response_body.clone()),
+            duration_ms: u64::try_from(exchange.elapsed_ms).ok(),
+            created_at: exchange.timestamp.clone(),
+        }));
     }
 }
 
@@ -217,7 +260,7 @@ impl ProxyTool {
         let mut exchanges: Vec<&Exchange> = state
             .exchanges
             .iter()
-            .filter(|exchange| filter.map_or(true, |filter| matches_filter(exchange, filter)))
+            .filter(|exchange| filter.is_none_or(|filter| matches_filter(exchange, filter)))
             .collect();
         exchanges.sort_by(|left, right| {
             if descending {

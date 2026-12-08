@@ -237,7 +237,7 @@ async fn preflight_reports_an_unreachable_server() {
 
     assert!(!report.healthy);
     assert!(!report.is_ready());
-    assert!(!report.warnings.is_empty());
+    assert_ne!(report.warnings, [] as [String; 0]);
 }
 
 #[tokio::test]

@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use strix_memory::{MemoryEvent, MemorySink, NoteRecord, ThreatModelRecord};
+
 use crate::core::{Tool, ToolContext, ToolResponse};
 use crate::fixture::{fixture_specs, STATEFUL_TOOL_NAMES};
 use crate::spec::ToolSpec;
@@ -57,13 +59,45 @@ struct CoverageEntry {
     evidence: String,
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct AgentToolsState {
+#[derive(Default)]
+pub struct AgentToolsState {
     todos: BTreeMap<String, Todo>,
     notes: BTreeMap<String, Note>,
     coverage: Vec<CoverageEntry>,
     threat_models: BTreeMap<String, String>,
     counter: u64,
+    /// Where the notes, todos and threat models are mirrored.
+    ///
+    /// The sink is held here rather than in the tool, because every state
+    /// tool shares one state and the memory must see them all.
+    memory: Option<(Arc<dyn MemorySink>, String)>,
+}
+
+impl AgentToolsState {
+    /// Mirror the state into the memory store.
+    pub fn set_memory(&mut self, sink: Arc<dyn MemorySink>, run_id: impl Into<String>) {
+        self.memory = Some((sink, run_id.into()));
+    }
+
+    /// Record one event, when memory is enabled.
+    fn record(&self, event: MemoryEvent) {
+        if let Some((sink, _run_id)) = &self.memory {
+            sink.record(event);
+        }
+    }
+
+    /// The run the state belongs to.
+    fn run_id(&self) -> String {
+        self.memory
+            .as_ref()
+            .map(|(_, run_id)| run_id.clone())
+            .unwrap_or_default()
+    }
+
+    /// The current time, in the store's format.
+    fn now() -> String {
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    }
 }
 
 impl AgentToolsState {
@@ -127,9 +161,21 @@ impl StatefulTool {
     }
 }
 
+/// The shared state of the stateful tools.
+pub type SharedToolsState = Arc<Mutex<AgentToolsState>>;
+
 /// Build the stateful tool instances for one agent.
 pub(crate) fn stateful_tools() -> Vec<Arc<dyn Tool>> {
-    let state = Arc::new(Mutex::new(AgentToolsState::default()));
+    let (tools, _) = stateful_tools_with_state();
+    tools
+}
+
+/// Build the stateful tools and hand back their shared state.
+///
+/// The state is what the memory is attached to, so the caller can mirror the
+/// notes, todos and threat models the agents write.
+pub fn stateful_tools_with_state() -> (Vec<Arc<dyn Tool>>, SharedToolsState) {
+    let state: SharedToolsState = Arc::new(Mutex::new(AgentToolsState::default()));
     let skills = Arc::new(SkillIndex::discover());
     let specs = fixture_specs();
     let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
@@ -142,7 +188,7 @@ pub(crate) fn stateful_tools() -> Vec<Arc<dyn Tool>> {
             )));
         }
     }
-    tools
+    (tools, state)
 }
 
 #[async_trait]
@@ -158,36 +204,119 @@ impl Tool for StatefulTool {
         self.state.lock().ok().map(|state| state.snapshot())
     }
 
-    async fn invoke(&self, args: &Value, _context: &ToolContext) -> ToolResponse {
-        let Ok(mut state) = self.state.lock() else {
-            return ToolResponse::error("state tools are poisoned");
-        };
-        let result = match self.spec.name.as_str() {
-            "load_skill" => self.load_skill(args),
-            "create_todo" => create_todo(&mut state, args),
-            "list_todos" => Ok(list_todos(&state, args)),
-            "update_todo" => update_todo(&mut state, args),
-            "mark_todo_done" => mark_todos(&mut state, args, "done"),
-            "mark_todo_pending" => mark_todos(&mut state, args, "pending"),
-            "delete_todo" => delete_todos(&mut state, args),
-            "create_note" => create_note(&mut state, args),
-            "list_notes" => Ok(list_notes(&state, args)),
-            "get_note" => get_note(&state, args),
-            "update_note" => update_note(&mut state, args),
-            "delete_note" => delete_note(&mut state, args),
-            "record_coverage" => record_coverage(&mut state, args),
-            "update_coverage" => update_coverage(&mut state, args),
-            "list_coverage" => Ok(list_coverage(&state, args)),
-            "get_threat_model" => get_threat_model(&state, args),
-            "save_threat_model" => save_threat_model(&mut state, args),
-            "amend_threat_model" => amend_threat_model(&mut state, args),
-            other => Err(format!("unknown stateful tool {other}")),
-        };
-        match result {
-            Ok(value) => ToolResponse::success(value.to_string()),
-            Err(error) => {
-                ToolResponse::error(json!({"success": false, "error": error}).to_string())
+    fn state_handle(&self) -> Option<SharedToolsState> {
+        Some(Arc::clone(&self.state))
+    }
+
+    async fn invoke(&self, args: &Value, context: &ToolContext) -> ToolResponse {
+        let response = {
+            let Ok(mut state) = self.state.lock() else {
+                return ToolResponse::error("state tools are poisoned");
+            };
+            let result = match self.spec.name.as_str() {
+                "load_skill" => self.load_skill(args),
+                "create_todo" => create_todo(&mut state, args),
+                "list_todos" => Ok(list_todos(&state, args)),
+                "update_todo" => update_todo(&mut state, args),
+                "mark_todo_done" => mark_todos(&mut state, args, "done"),
+                "mark_todo_pending" => mark_todos(&mut state, args, "pending"),
+                "delete_todo" => delete_todos(&mut state, args),
+                "create_note" => create_note(&mut state, args),
+                "list_notes" => Ok(list_notes(&state, args)),
+                "get_note" => get_note(&state, args),
+                "update_note" => update_note(&mut state, args),
+                "delete_note" => delete_note(&mut state, args),
+                "record_coverage" => record_coverage(&mut state, args),
+                "update_coverage" => update_coverage(&mut state, args),
+                "list_coverage" => Ok(list_coverage(&state, args)),
+                "get_threat_model" => get_threat_model(&state, args),
+                "save_threat_model" => save_threat_model(&mut state, args),
+                "amend_threat_model" => amend_threat_model(&mut state, args),
+                other => Err(format!("unknown stateful tool {other}")),
+            };
+            match result {
+                Ok(value) => ToolResponse::success(value.to_string()),
+                Err(error) => {
+                    ToolResponse::error(json!({"success": false, "error": error}).to_string())
+                }
             }
+        };
+        // The state lock is released before the mirror, which takes it again.
+        self.mirror(args, &response, context);
+        response
+    }
+}
+
+impl StatefulTool {
+    /// Mirror one state tool call into the memory store.
+    ///
+    /// The caller is known here, so the note, todo or threat model carries
+    /// the agent that wrote it.
+    fn mirror(&self, args: &Value, response: &ToolResponse, context: &ToolContext) {
+        let Ok(state) = self.state.lock() else {
+            return;
+        };
+        if !response.success {
+            return;
+        }
+        let agent_id = context
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| "unknown".to_owned());
+        let run_id = state.run_id();
+        let now = AgentToolsState::now();
+        let text = |key: &str| {
+            args.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        match self.spec.name.as_str() {
+            "create_note" => {
+                let id = serde_json::from_str::<Value>(&response.content)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("note_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_default();
+                state.record(MemoryEvent::Note(NoteRecord {
+                    run_id,
+                    note_id: id,
+                    agent_id,
+                    title: text("title").unwrap_or_default(),
+                    content: text("content").unwrap_or_default(),
+                    category: text("category").unwrap_or_else(|| "general".to_owned()),
+                    tags: args
+                        .get("tags")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    created_at: now,
+                }));
+            }
+            "save_threat_model" | "amend_threat_model" => {
+                let Some(target) = text("target") else {
+                    return;
+                };
+                state.record(MemoryEvent::ThreatModel(ThreatModelRecord {
+                    run_id,
+                    target,
+                    content: text("content").unwrap_or_default(),
+                    amendments: None,
+                    updated_at: now,
+                }));
+            }
+            _ => {}
         }
     }
 }
@@ -431,12 +560,12 @@ fn list_todos(state: &AgentToolsState, args: &Value) -> Value {
         .filter(|todo| {
             status_filter
                 .as_deref()
-                .map_or(true, |value| todo.status == value)
+                .is_none_or(|value| todo.status == value)
         })
         .filter(|todo| {
             priority_filter
                 .as_deref()
-                .map_or(true, |value| todo.priority == value)
+                .is_none_or(|value| todo.priority == value)
         })
         .map(todo_json)
         .collect();
@@ -521,9 +650,9 @@ fn create_note(state: &mut AgentToolsState, args: &Value) -> Result<Value, Strin
         Note {
             id: id.clone(),
             title: title.trim().to_owned(),
-            content,
-            category,
-            tags,
+            content: content.clone(),
+            category: category.clone(),
+            tags: tags.clone(),
             created_at,
         },
     );
@@ -559,10 +688,10 @@ fn list_notes(state: &AgentToolsState, args: &Value) -> Value {
         .filter(|note| {
             category
                 .as_deref()
-                .map_or(true, |value| note.category == value)
+                .is_none_or(|value| note.category == value)
         })
         .filter(|note| {
-            search.as_deref().map_or(true, |needle| {
+            search.as_deref().is_none_or(|needle| {
                 note.title.to_lowercase().contains(needle)
                     || note.content.to_lowercase().contains(needle)
             })
@@ -672,12 +801,12 @@ fn list_coverage(state: &AgentToolsState, args: &Value) -> Value {
         .filter(|entry| {
             outcome
                 .as_deref()
-                .map_or(true, |value| entry.outcome == value)
+                .is_none_or(|value| entry.outcome == value)
         })
         .filter(|entry| {
             surface
                 .as_deref()
-                .map_or(true, |needle| entry.surface.to_lowercase().contains(needle))
+                .is_none_or(|needle| entry.surface.to_lowercase().contains(needle))
         })
         .map(coverage_json)
         .collect();

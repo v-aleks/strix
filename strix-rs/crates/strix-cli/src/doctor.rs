@@ -10,6 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use strix_config::{ProviderKind, Settings};
 use strix_llm::{preflight, Client, PreflightReport};
+use strix_memory::MemoryConfig;
 
 /// The full diagnostic report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,8 +25,27 @@ pub struct DoctorReport {
     pub preflight: PreflightReport,
     /// A sample token count, when the tokenizer answered.
     pub tokenizer_sample: Option<u64>,
+    /// The state of the agent memory store.
+    pub memory: Option<MemoryHealth>,
     /// Whether the engine may start a scan.
     pub ready: bool,
+}
+
+/// What the agent memory store reports about itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryHealth {
+    /// Whether memory is enabled at all.
+    pub enabled: bool,
+    /// Whether this build carries a memory backend.
+    pub backend: bool,
+    /// Where the store lives.
+    pub url: String,
+    /// Whether the store answers.
+    pub reachable: bool,
+    /// The version the store reports.
+    pub version: Option<String>,
+    /// Why the store is not usable, when it is not.
+    pub error: Option<String>,
 }
 
 /// Run the doctor against the process environment.
@@ -51,6 +71,8 @@ pub async fn diagnose() -> Result<DoctorReport, String> {
         None
     };
 
+    let memory = diagnose_memory(&settings.memory).await;
+
     Ok(DoctorReport {
         settings: settings.describe_redacted(),
         provider: client.provider().kind(),
@@ -58,7 +80,44 @@ pub async fn diagnose() -> Result<DoctorReport, String> {
         ready: preflight.is_ready(),
         preflight,
         tokenizer_sample,
+        memory,
     })
+}
+
+/// Check the agent memory store.
+///
+/// A store that is down is reported, never fatal: memory is an addition to
+/// the engine, not a condition for running a scan.
+async fn diagnose_memory(settings: &strix_config::MemorySettings) -> Option<MemoryHealth> {
+    if !settings.enabled {
+        return None;
+    }
+    let config = MemoryConfig::from_settings(settings);
+    let mut health = MemoryHealth {
+        enabled: true,
+        backend: strix_memory::HAS_SURREAL_BACKEND,
+        url: config.url.clone(),
+        reachable: false,
+        version: None,
+        error: None,
+    };
+    if !strix_memory::HAS_SURREAL_BACKEND {
+        health.error = Some("this build carries no memory backend".to_owned());
+        return Some(health);
+    }
+    #[cfg(feature = "surreal")]
+    match strix_memory::client::SurrealStore::open(&config).await {
+        Ok(store) => {
+            health.reachable = store.ping().await;
+            if !health.reachable {
+                health.error = Some("the store did not answer".to_owned());
+            }
+        }
+        Err(error) => {
+            health.error = Some(error.to_string());
+        }
+    }
+    Some(health)
 }
 
 /// Render the report for a terminal.
@@ -114,6 +173,20 @@ pub fn render_human(report: &DoctorReport) -> String {
         lines.push("warnings:".to_owned());
         for warning in &report.preflight.warnings {
             lines.push(format!("  - {warning}"));
+        }
+    }
+    if let Some(memory) = &report.memory {
+        lines.push(format!(
+            "memory: {} ({} backend)",
+            if memory.reachable {
+                "reachable"
+            } else {
+                "unreachable"
+            },
+            if memory.backend { "surreal" } else { "none" }
+        ));
+        if let Some(error) = &memory.error {
+            lines.push(format!("  - {error}"));
         }
     }
     lines.push(format!(
@@ -266,6 +339,7 @@ mod tests {
                 warnings: Vec::new(),
             },
             tokenizer_sample: Some(4),
+            memory: None,
             ready: true,
         }
     }

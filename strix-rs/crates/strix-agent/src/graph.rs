@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use strix_memory::{AgentRecord, MemoryEvent, MemorySink, MessageRecord};
 use strix_tools::fixture::fixture_spec;
 use strix_tools::{Tool, ToolContext, ToolRegistry, ToolResponse, ToolSpec};
 
@@ -446,11 +447,16 @@ pub trait ChildRunner: Send + Sync {
     async fn run_child(&self, spec: ChildSpec) -> Result<ChildOutcome, String>;
 }
 
+/// Where the graph's work is mirrored, and the run it belongs to.
+pub type MemorySlot = Option<(Arc<dyn MemorySink>, String)>;
+
 /// The graph plus its tools.
 #[derive(Clone)]
 pub struct GraphTools {
     graph: Arc<Mutex<AgentGraph>>,
     runner: Arc<Mutex<Option<Arc<dyn ChildRunner>>>>,
+    /// Where the graph's work is mirrored, when memory is enabled.
+    memory: Arc<Mutex<MemorySlot>>,
 }
 
 impl GraphTools {
@@ -460,7 +466,65 @@ impl GraphTools {
         Self {
             graph: Arc::new(Mutex::new(AgentGraph::new(root_name))),
             runner: Arc::new(Mutex::new(None)),
+            memory: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Mirror the graph's agents and messages into the memory store.
+    pub fn set_memory(&self, sink: Arc<dyn MemorySink>, run_id: impl Into<String>) {
+        if let Ok(mut slot) = self.memory.lock() {
+            *slot = Some((sink, run_id.into()));
+        }
+    }
+
+    /// The sink and the run, when memory is enabled.
+    fn memory_slot(&self) -> Option<(Arc<dyn MemorySink>, String)> {
+        self.memory.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Mirror one agent of the graph into the memory store.
+    pub fn record_agent(
+        &self,
+        agent_id: &str,
+        name: &str,
+        parent_id: Option<&str>,
+        task: &str,
+        skills: &[String],
+        depth: u32,
+    ) {
+        let Some((sink, run_id)) = self.memory_slot() else {
+            return;
+        };
+        sink.record(MemoryEvent::AgentUpserted(AgentRecord {
+            run_id,
+            agent_id: agent_id.to_owned(),
+            name: name.to_owned(),
+            parent_id: parent_id.map(str::to_owned),
+            status: "running".to_owned(),
+            task: task.to_owned(),
+            skills: skills.to_vec(),
+            depth,
+            outcome: None,
+        }));
+    }
+
+    /// Mirror one message between two agents into the memory store.
+    pub fn record_graph_message(&self, from: &str, to: &str, content: &str, message_type: &str) {
+        let Some((sink, run_id)) = self.memory_slot() else {
+            return;
+        };
+        sink.record(MemoryEvent::Message(MessageRecord {
+            run_id,
+            session_id: from.to_owned(),
+            agent_id: from.to_owned(),
+            position: 0,
+            role: "graph".to_owned(),
+            content: format!("[to {to}] {content}"),
+            tool_calls: None,
+            token_count: 0,
+            created_at: now(),
+        }));
+        let _ = message_type;
     }
 
     /// Inject the runner after the registry has been assembled.
@@ -630,6 +694,8 @@ impl GraphTool {
             .agent_id
             .clone()
             .unwrap_or_else(|| graph.root_id().to_owned());
+        let body = message.clone();
+        let sender = from.clone();
         graph.send(AgentMessage {
             from,
             to: target.clone(),
@@ -638,6 +704,8 @@ impl GraphTool {
             content: message,
             timestamp: now(),
         })?;
+        self.tools
+            .record_graph_message(&sender, &target, &body, &message_type);
         Ok(json!({
             "success": true,
             "target_agent_id": target,
@@ -787,6 +855,8 @@ impl GraphTool {
             let inbox = graph.take_inbox(&id);
             (parent_name, id, inbox)
         };
+        self.tools
+            .record_agent(&id, &name, Some(&caller), &task, &skills, depth);
         let runner = self
             .tools
             .runner

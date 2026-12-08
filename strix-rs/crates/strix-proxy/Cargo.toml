@@ -9,12 +9,12 @@ description = "Local HTTP capture store and proxy-facing tools"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 strix-tools = { workspace = true }
+strix-memory = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

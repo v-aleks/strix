@@ -17,6 +17,7 @@ rusqlite = { workspace = true }
 strix-llm = { workspace = true }
 strix-tools = { workspace = true }
 strix-config = { workspace = true }
+strix-memory = { workspace = true }
 strix-skills = { workspace = true }
 minijinja = { workspace = true }
 async-trait = { workspace = true }

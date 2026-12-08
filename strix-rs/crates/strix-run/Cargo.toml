@@ -1,0 +1,27 @@
+[package]
+name = "strix-run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared run preparation for the Rust Strix engine"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+strix-agent = { workspace = true }
+strix-config = { workspace = true }
+strix-llm = { workspace = true }
+strix-report = { workspace = true }
+strix-integrations = { workspace = true }
+strix-memory = { workspace = true }
+strix-proxy = { workspace = true }
+strix-tools = { workspace = true }
+strix-runtime = { workspace = true }
+strix-tui = { workspace = true }
+
+[lints]
+workspace = true

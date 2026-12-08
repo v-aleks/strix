@@ -13,21 +13,29 @@ path = "src/main.rs"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-anyhow = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 strix-agent = { workspace = true }
 strix-config = { workspace = true }
 strix-llm = { workspace = true }
 strix-report = { workspace = true }
 strix-integrations = { workspace = true }
+strix-memory = { workspace = true }
 strix-proxy = { workspace = true }
 async-trait = { workspace = true }
 strix-tools = { workspace = true }
 strix-runtime = { workspace = true }
 strix-tui = { workspace = true }
+strix-run = { workspace = true }
+strix-gui = { workspace = true, optional = true }
+
+[features]
+default = ["gui"]
+# Enables the native Iced dashboard behind `strix gui` / `--gui`.
+gui = ["dep:strix-gui"]
+# Enables the real SurrealDB-backed agent memory.
+surreal = ["strix-memory/surreal"]
 
 [lints]
 workspace = true

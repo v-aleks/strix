@@ -12,7 +12,6 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-reqwest = { workspace = true }
 bollard = { workspace = true }
 futures-util = { workspace = true }
 async-trait = { workspace = true }

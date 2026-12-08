@@ -10,10 +10,10 @@ description = "Finding store, SARIF 2.1.0 emitter, coverage ledger and usage acc
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 sha2 = { workspace = true }
 chrono = { workspace = true }
 strix-tools = { workspace = true }
+strix-memory = { workspace = true }
 async-trait = { workspace = true }
 
 [dev-dependencies]

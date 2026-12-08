@@ -7,11 +7,14 @@
 //! the turn limit is reached or the token budget is exhausted.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use serde_json::Value;
 use strix_config::{ModelProfile, Settings};
 use strix_llm::tool_calls::{describe_malformed_arguments, MALFORMED_ARGUMENTS_KEY};
+use strix_llm::util::now_iso8601;
 use strix_llm::{sanitize_calls, ChatMessage, ChatRequest, Client, ClientError, ToolCall, Usage};
+use strix_memory::{MemoryEvent, MemorySink, MessageRecord, ToolCallRecord};
 use strix_tools::{
     coerce_arguments, is_query_tool, OutputLimits, Terminal, ToolContext, ToolRegistry,
     ToolResponse,
@@ -219,6 +222,12 @@ pub struct Agent {
     agent_id: Option<String>,
     agent_depth: u32,
     control: Option<crate::control::AgentControl>,
+    /// Where the run's artifacts are mirrored, when memory is enabled.
+    memory: Option<Arc<dyn MemorySink>>,
+    /// The run this agent belongs to.
+    run_id: Option<String>,
+    /// How many messages this agent has produced, for their position.
+    position: usize,
 }
 
 impl Agent {
@@ -239,6 +248,9 @@ impl Agent {
             agent_id: None,
             agent_depth: 0,
             control: None,
+            memory: None,
+            run_id: None,
+            position: 0,
         }
     }
 
@@ -262,6 +274,17 @@ impl Agent {
     pub fn with_agent_identity(mut self, id: impl Into<String>, depth: u32) -> Self {
         self.agent_id = Some(id.into());
         self.agent_depth = depth;
+        self
+    }
+
+    /// Mirror the agent's work into the memory store.
+    ///
+    /// Without a sink the agent behaves exactly as before: memory is an
+    /// addition to the engine, never a condition for running it.
+    #[must_use]
+    pub fn with_memory(mut self, sink: Arc<dyn MemorySink>, run_id: impl Into<String>) -> Self {
+        self.memory = Some(sink);
+        self.run_id = Some(run_id.into());
         self
     }
 
@@ -464,7 +487,48 @@ impl Agent {
                 tracing::warn!("cannot persist a session message: {error}");
             }
         }
+        self.record_message(&message);
         self.messages.push(message);
+    }
+
+    /// Mirror one message into the memory store.
+    ///
+    /// The store is written through a queue, so this never waits for the
+    /// database and never fails the turn.
+    fn record_message(&mut self, message: &ChatMessage) {
+        let Some(sink) = self.memory.clone() else {
+            return;
+        };
+        let Some(run_id) = self.run_id.clone() else {
+            return;
+        };
+        let position = self.position;
+        self.position += 1;
+        let agent_id = self
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| "unknown".to_owned());
+        let content = match &message.content {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let tool_calls = message.tool_calls.as_ref().map(|calls| {
+            calls
+                .iter()
+                .map(|call| serde_json::json!({"id": call.id, "name": call.function.name}))
+                .collect::<Vec<_>>()
+        });
+        sink.record(MemoryEvent::Message(MessageRecord {
+            run_id,
+            session_id: self.agent_id.clone().unwrap_or_else(|| "agent".to_owned()),
+            agent_id,
+            position,
+            role: message.role.clone(),
+            content,
+            tool_calls,
+            token_count: 0,
+            created_at: now_iso8601(),
+        }));
     }
 
     /// Apply pending control commands and wait while paused.
@@ -564,7 +628,44 @@ impl Agent {
             success: response.success,
             content: response.content.clone(),
         });
+        self.record_tool_call(call, &response);
         response
+    }
+
+    /// Mirror one tool call into the memory store.
+    ///
+    /// The arguments and the result are the two halves of what the agent
+    /// learned; both are stored so a later scan can search for either.
+    fn record_tool_call(&self, call: &ToolCall, response: &ToolResponse) {
+        let Some(sink) = self.memory.clone() else {
+            return;
+        };
+        let Some(run_id) = self.run_id.clone() else {
+            return;
+        };
+        let agent_id = self
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| "unknown".to_owned());
+        let content = response.content.clone();
+        let tool_call_id = if call.id.is_empty() {
+            call.name().to_owned()
+        } else {
+            call.id.clone()
+        };
+        sink.record(MemoryEvent::ToolCall(ToolCallRecord {
+            run_id,
+            agent_id,
+            tool_call_id,
+            name: call.name().to_owned(),
+            arguments: call.arguments().to_owned(),
+            result_preview: content.chars().take(2_000).collect(),
+            output_ref: None,
+            output_bytes: content.len(),
+            success: response.success,
+            duration_ms: None,
+            created_at: now_iso8601(),
+        }));
     }
 
     async fn execute_call(&self, call: &ToolCall, context: &ToolContext) -> ToolResponse {
@@ -656,7 +757,7 @@ fn missing_required_arguments<'a>(
     spec.required()
         .into_iter()
         .filter(|field| {
-            args.get(*field).map_or(true, |value| {
+            args.get(*field).is_none_or(|value| {
                 value.is_null()
                     && !spec
                         .argument_schema(field)
@@ -699,7 +800,7 @@ mod tests {
         let Value::Object(args) = args else {
             panic!("an object");
         };
-        assert!(missing_required_arguments(&spec, &args).is_empty());
+        assert_eq!(missing_required_arguments(&spec, &args), [] as [&str; 0]);
 
         let missing = serde_json::json!({});
         let Value::Object(missing) = missing else {

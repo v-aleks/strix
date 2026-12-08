@@ -29,5 +29,6 @@ pub use provider::{
     VLLM_DEFAULT_API_BASE,
 };
 pub use settings::{
-    BudgetSettings, ContextSettings, ProviderSettings, RuntimeSettings, Settings, SettingsError,
+    BudgetSettings, ContextSettings, MemorySettings, ProviderSettings, RuntimeSettings, Settings,
+    SettingsError,
 };

@@ -9,7 +9,6 @@ description = "Web research tools and MCP client for the Rust Strix engine"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }

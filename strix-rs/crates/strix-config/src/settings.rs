@@ -278,6 +278,67 @@ impl Default for RuntimeSettings {
     }
 }
 
+/// Agent memory settings.
+///
+/// The store keeps every artifact a scan produces so a later scan can recall
+/// what was already learned about a target. It is off by default: the engine
+/// behaves exactly as before until an operator turns it on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySettings {
+    /// Whether memory is written at all.
+    pub enabled: bool,
+    /// Store location: `surrealkv://…`, `mem://` or `ws://host:port`.
+    ///
+    /// An empty value means "alongside the run": the store lives in the run
+    /// directory, so unrelated scans never share memory.
+    pub url: String,
+    /// Namespace the artifacts live in.
+    pub namespace: String,
+    /// Database inside the namespace.
+    pub database: String,
+    /// User for a remote store; `None` for an embedded one.
+    pub user: Option<String>,
+    /// Password that goes with the user.
+    pub pass: Option<String>,
+    /// Request timeout, seconds.
+    pub timeout_secs: u64,
+    /// How many events may wait in the writer queue.
+    pub queue_capacity: usize,
+    /// How many events are written in one round trip.
+    pub batch_size: usize,
+    /// Largest single field value kept, bytes.
+    pub max_field_bytes: usize,
+    /// Largest chunk of a tool output kept in one record, bytes.
+    pub chunk_bytes: usize,
+    /// How many records a recall returns.
+    pub recall_limit: usize,
+    /// How large the prior-knowledge briefing may grow, characters.
+    pub briefing_chars: usize,
+    /// Whether full tool outputs are stored at all.
+    pub store_outputs: bool,
+}
+
+impl Default for MemorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            namespace: "strix".to_owned(),
+            database: "memory".to_owned(),
+            user: None,
+            pass: None,
+            timeout_secs: 10,
+            queue_capacity: 4_096,
+            batch_size: 32,
+            max_field_bytes: 64 * 1_024,
+            chunk_bytes: 256 * 1_024,
+            recall_limit: 10,
+            briefing_chars: 2_000,
+            store_outputs: true,
+        }
+    }
+}
+
 /// Full engine settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -289,6 +350,8 @@ pub struct Settings {
     pub budget: BudgetSettings,
     /// Sandbox configuration.
     pub runtime: RuntimeSettings,
+    /// Agent memory store.
+    pub memory: MemorySettings,
     /// Whether the LLM dedupe pass runs on every filed finding.
     pub dedupe_enabled: bool,
     /// Whether telemetry is sent. Off by default in the Rust port.
@@ -302,6 +365,7 @@ impl Default for Settings {
             context: ContextSettings::default(),
             budget: BudgetSettings::default(),
             runtime: RuntimeSettings::default(),
+            memory: MemorySettings::default(),
             dedupe_enabled: true,
             telemetry_enabled: false,
         }
@@ -486,6 +550,48 @@ impl Settings {
         if let Some(value) = env_text("STRIX_MODEL_PROFILE") {
             settings.provider.profile_override = Some(parse_profile_override(&value));
         }
+        if let Some(value) = env_text("STRIX_MEMORY_ENABLED") {
+            settings.memory.enabled = truthy(&value);
+        }
+        if let Some(value) = env_text("STRIX_MEMORY_URL") {
+            settings.memory.url = value;
+        }
+        if let Some(value) = env_text("STRIX_MEMORY_USER") {
+            settings.memory.user = Some(value);
+        }
+        if let Some(value) = env_text("STRIX_MEMORY_PASS") {
+            settings.memory.pass = Some(value);
+        }
+        if let Some(value) = env_text("STRIX_MEMORY_NAMESPACE") {
+            settings.memory.namespace = value;
+        }
+        if let Some(value) = env_text("STRIX_MEMORY_DATABASE") {
+            settings.memory.database = value;
+        }
+        if let Some(value) = env_u64("STRIX_MEMORY_TIMEOUT_SECS")? {
+            settings.memory.timeout_secs = value;
+        }
+        if let Some(value) = env_u64("STRIX_MEMORY_QUEUE_CAPACITY")? {
+            settings.memory.queue_capacity = usize::try_from(value).unwrap_or(usize::MAX);
+        }
+        if let Some(value) = env_u64("STRIX_MEMORY_BATCH_SIZE")? {
+            settings.memory.batch_size = usize::try_from(value).unwrap_or(usize::MAX);
+        }
+        if let Some(value) = env_u64("STRIX_MEMORY_MAX_FIELD_BYTES")? {
+            settings.memory.max_field_bytes = usize::try_from(value).unwrap_or(usize::MAX);
+        }
+        if let Some(value) = env_u64("STRIX_MEMORY_CHUNK_BYTES")? {
+            settings.memory.chunk_bytes = usize::try_from(value).unwrap_or(usize::MAX);
+        }
+        if let Some(value) = env_u64("STRIX_MEMORY_RECALL_LIMIT")? {
+            settings.memory.recall_limit = usize::try_from(value).unwrap_or(usize::MAX);
+        }
+        if let Some(value) = env_u64("STRIX_MEMORY_BRIEFING_CHARS")? {
+            settings.memory.briefing_chars = usize::try_from(value).unwrap_or(usize::MAX);
+        }
+        if let Some(value) = env_text("STRIX_MEMORY_STORE_OUTPUTS") {
+            settings.memory.store_outputs = truthy(&value);
+        }
 
         Ok(settings)
     }
@@ -547,6 +653,22 @@ impl Settings {
             "context": self.context,
             "budget": self.budget,
             "runtime": self.runtime,
+            "memory": {
+                "enabled": self.memory.enabled,
+                "url": self.memory.url,
+                "namespace": self.memory.namespace,
+                "database": self.memory.database,
+                "user": self.memory.user.as_deref().unwrap_or("unset"),
+                "pass": if self.memory.pass.is_some() { "set" } else { "unset" },
+                "timeout_secs": self.memory.timeout_secs,
+                "queue_capacity": self.memory.queue_capacity,
+                "batch_size": self.memory.batch_size,
+                "max_field_bytes": self.memory.max_field_bytes,
+                "chunk_bytes": self.memory.chunk_bytes,
+                "recall_limit": self.memory.recall_limit,
+                "briefing_chars": self.memory.briefing_chars,
+                "store_outputs": self.memory.store_outputs,
+            },
             "dedupe_enabled": self.dedupe_enabled,
             "telemetry_enabled": self.telemetry_enabled,
         })

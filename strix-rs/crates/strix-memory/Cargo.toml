@@ -1,0 +1,32 @@
+[package]
+name = "strix-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Agent memory store: every artifact a scan produces, kept in SurrealDB"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+strix-config = { workspace = true }
+
+# The SurrealDB client is optional so the default build of the engine stays
+# free of the BSL-licensed `surrealdb` crate (see CONTRACT.md §15). Without
+# this feature the store compiles to a no-op and memory is simply disabled.
+surrealdb = { version = "4.0.2", default-features = false, features = ["kv-surrealkv", "kv-mem", "protocol-ws", "rustls"], optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[features]
+default = []
+# Enables the real SurrealDB-backed store.
+surreal = ["dep:surrealdb"]
+
+[lints]
+workspace = true

@@ -524,7 +524,7 @@ impl TuiState {
             .filter(|activity| {
                 self.selected_agent
                     .as_ref()
-                    .map_or(true, |selected| &activity.agent == selected)
+                    .is_none_or(|selected| &activity.agent == selected)
             })
             .collect();
         let len = filtered.len();

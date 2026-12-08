@@ -347,7 +347,10 @@ mod tests {
     #[test]
     fn an_unknown_session_loads_as_empty() {
         let store = SessionStore::in_memory().expect("a store");
-        assert!(store.load("rs-missing").expect("load").is_empty());
+        assert_eq!(
+            store.load("rs-missing").expect("load"),
+            [] as [ChatMessage; 0]
+        );
         assert!(!store.session_exists("rs-missing").expect("query"));
     }
 

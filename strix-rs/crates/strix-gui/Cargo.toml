@@ -1,0 +1,25 @@
+[package]
+name = "strix-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Native Iced dashboard for the Rust Strix engine"
+
+[dependencies]
+iced = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+strix-agent = { workspace = true }
+strix-tui = { workspace = true }
+strix-report = { workspace = true }
+strix-llm = { workspace = true }
+strix-run = { workspace = true }
+strix-config = { workspace = true }
+
+[dev-dependencies]
+strix-mock-llm = { path = "../strix-mock-llm" }
+
+[lints]
+workspace = true
